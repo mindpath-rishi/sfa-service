@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 /**
  * Day route of a field user
  * -------------------------
@@ -251,6 +252,34 @@ export class DayRouteService {
     }
     const nonSaleByVisit = new Map(nonSales.map((row) => [row.visitId, row]));
 
+    // Shop names: visits synced without outletName would show the outletId.
+    const outletIds = [
+      ...new Set(visits.map((visit) => String(visit.outletId ?? ''))),
+    ].filter(Boolean);
+    const objectIds = outletIds
+      .filter((id) => id.length === 24 && Types.ObjectId.isValid(id))
+      .map((id) => new Types.ObjectId(id));
+    const customers = outletIds.length
+      ? await db
+          .collection('customer_master')
+          .find(
+            {
+              $or: [
+                { customerId: { $in: outletIds } },
+                ...(objectIds.length ? [{ _id: { $in: objectIds } }] : []),
+              ],
+            },
+            { projection: { _id: 1, customerId: 1, name: 1 } },
+          )
+          .toArray()
+      : [];
+    const customerNames = new Map<string, string>();
+    for (const customer of customers) {
+      if (!customer.name) continue;
+      customerNames.set(String(customer.customerId), String(customer.name));
+      customerNames.set(String(customer._id), String(customer.name));
+    }
+
     const visitEvents: TimelineEvent[] = visits.map((visit, index) => {
       const start = new Date(visit.checkInTime);
       const end = visit.checkOutTime ? new Date(visit.checkOutTime) : undefined;
@@ -265,7 +294,10 @@ export class DayRouteService {
       return {
         id: `visit-${visit.visitId}`,
         type: 'VISIT',
-        title: visit.outletName || visit.outletId,
+        title:
+          customerNames.get(String(visit.outletId)) ||
+          visit.outletName ||
+          'Unknown shop',
         subtitle: order
           ? `Order ${order.count > 1 ? `×${order.count}` : ''}`.trim()
           : nonSale
