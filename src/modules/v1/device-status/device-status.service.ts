@@ -152,7 +152,7 @@ export class DeviceStatusService {
           },
         },
       ] as any,
-      { upsert: true },
+      { upsert: true, updatePipeline: true },
     );
 
     // Tracking settings are sent only when the phone's copy is out of date.

@@ -19,6 +19,7 @@ import {
 import { MongoService } from 'src/core/database/mongo/mongo.service';
 import { LocationPointsStore } from './location-points.store';
 import { TrackingSettingsService } from './tracking-settings.service';
+import { PlaceNameService } from './place-name.service';
 import {
   BACKGROUND_MIN_ACCURACY_LIMIT_M,
   isAccuracyDrift,
@@ -44,6 +45,8 @@ export type TimelineEvent = {
   durationMinutes?: number;
   latitude?: number;
   longitude?: number;
+  /** Stops: nearest shop or address, when known */
+  placeName?: string;
   distanceKm?: number;
   // visits
   visitId?: string;
@@ -102,6 +105,33 @@ const round = (value: number, digits = 2) => Number(value.toFixed(digits));
 const minutesBetween = (a: Date, b: Date) =>
   (b.getTime() - a.getTime()) / 60000;
 
+const validLocation = (
+  location?: { latitude?: number; longitude?: number } | null,
+) =>
+  location &&
+  Number.isFinite(location.latitude) &&
+  Number.isFinite(location.longitude) &&
+  !(location.latitude === 0 && location.longitude === 0)
+    ? { latitude: location.latitude!, longitude: location.longitude! }
+    : undefined;
+
+/** Tracked point closest in time (within 10 min) to `at`. */
+const nearestPoint = (
+  points: { latitude: number; longitude: number; capturedAt: Date }[],
+  at: Date,
+) => {
+  let best: (typeof points)[number] | undefined;
+  let bestGap = 10 * 60_000;
+  for (const point of points) {
+    const gap = Math.abs(point.capturedAt.getTime() - at.getTime());
+    if (gap <= bestGap) {
+      best = point;
+      bestGap = gap;
+    }
+  }
+  return best && { latitude: best.latitude, longitude: best.longitude };
+};
+
 @Injectable()
 export class DayRouteService {
   constructor(
@@ -109,6 +139,7 @@ export class DayRouteService {
     private readonly pointsStore: LocationPointsStore,
     private readonly roadSnap: RoadSnapService,
     private readonly trackingSettings: TrackingSettingsService,
+    private readonly placeNames: PlaceNameService,
   ) {}
 
   async getDayRoute(employeeId: string, date?: string) {
@@ -221,14 +252,16 @@ export class DayRouteService {
     const nonSaleByVisit = new Map(nonSales.map((row) => [row.visitId, row]));
 
     const visitEvents: TimelineEvent[] = visits.map((visit, index) => {
-      const location =
-        visit.customerLocation ||
-        visit.checkInLocation ||
-        visit.checkOutLocation;
       const start = new Date(visit.checkInTime);
       const end = visit.checkOutTime ? new Date(visit.checkOutTime) : undefined;
       const order = salesByVisit.get(String(visit.visitId));
       const nonSale = nonSaleByVisit.get(String(visit.visitId));
+      // Where the visit was ended (check-out GPS), never the customer's saved
+      // location; fall back to check-in, then the nearest tracked point.
+      const location =
+        validLocation(visit.checkOutLocation) ??
+        validLocation(visit.checkInLocation) ??
+        nearestPoint(points, end ?? start);
       return {
         id: `visit-${visit.visitId}`,
         type: 'VISIT',
@@ -268,10 +301,12 @@ export class DayRouteService {
           return near && overlaps;
         }),
     );
+    const stopNames = await this.placeNames.namesFor(stops);
     const stopEvents: TimelineEvent[] = stops.map((stop, index) => ({
       id: `stop-${index}`,
       type: 'STOP',
-      title: 'Stopped',
+      title: stopNames[index] ?? 'Stopped',
+      placeName: stopNames[index],
       subtitle: `${Math.round(stop.durationMinutes)} min idle`,
       start: stop.start,
       end: stop.end,

@@ -6,6 +6,7 @@ import { LiveLocationService } from './live-location.service';
 import { LiveLocationGateway } from './live-location.gateway';
 import { LocationPointsStore } from './location-points.store';
 import { RoadSnapService } from './road-snap.service';
+import { PlaceNameService } from './place-name.service';
 import { DayRouteService } from './day-route.service';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { jwtConfig } from 'src/core/config/jwt.config';
@@ -27,6 +28,7 @@ import { jwtConfig } from 'src/core/config/jwt.config';
     LocationPointsStore,
     RoadSnapService,
     DayRouteService,
+    PlaceNameService,
     TrackingSettingsService,
   ],
   exports: [LiveLocationService, TrackingSettingsService],
