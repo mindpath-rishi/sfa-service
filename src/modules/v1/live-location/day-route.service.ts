@@ -197,14 +197,16 @@ export class DayRouteService {
     const points = this.clean(rawPoints);
 
     /* ---------------- snapped path (cached per session) ---------------- */
+    const pointsOfSession = (session: (typeof sessions)[number]) =>
+      points.filter(
+        (point) =>
+          point.capturedAt >= new Date(session.dayStartTime) &&
+          (!session.dayEndTime ||
+            point.capturedAt <= new Date(session.dayEndTime)),
+      );
     const snappedSegments = await Promise.all(
       sessions.map((session) => {
-        const sessionPoints = points.filter(
-          (point) =>
-            point.capturedAt >= new Date(session.dayStartTime) &&
-            (!session.dayEndTime ||
-              point.capturedAt <= new Date(session.dayEndTime)),
-        );
+        const sessionPoints = pointsOfSession(session);
         return this.roadSnap.snap(
           `ws:${session.workSessionId}`,
           sessionPoints,
@@ -392,7 +394,7 @@ export class DayRouteService {
       const legPoints = points.filter(
         (p) => p.capturedAt >= legStart && p.capturedAt <= legEnd,
       );
-      const km = this.pathKm(legPoints);
+      const km = this.travelKm(legPoints);
       if (km < 0.05) return;
       timeline.push({
         id: `travel-${index}`,
@@ -400,7 +402,14 @@ export class DayRouteService {
         title: `Travelled ${round(km, 1)} km`,
         start: legStart.toISOString(),
         end: legEnd.toISOString(),
-        durationMinutes: round(minutesBetween(legStart, legEnd), 1),
+        // Time actually moving in this leg (not waiting / parked / GPS gaps)
+        durationMinutes: round(
+          Math.min(
+            minutesBetween(legStart, legEnd),
+            this.movingMinutes(legPoints),
+          ),
+          1,
+        ),
         distanceKm: round(km, 2),
       });
     });
@@ -418,11 +427,52 @@ export class DayRouteService {
       (sum, s) => sum + (s.durationMinutes ?? 0),
       0,
     );
-    const travelMinutes = timeline
-      .filter((event) => event.type === 'TRAVEL')
-      .reduce((sum, t) => sum + (t.durationMinutes ?? 0), 0);
-    const distanceKm = this.pathKm(points);
-    const moving = points.filter((p) => (p.speed ?? 0) > 1);
+    // Driving time: only intervals where the van was moving, per session
+    const travelMinutes = sessions.reduce(
+      (sum, session) => sum + this.movingMinutes(pointsOfSession(session)),
+      0,
+    );
+    // Per session (no jump between sessions): road length when matched to
+    // roads, otherwise the cleaned GPS trail without spikes and jitter.
+    const distanceKm = sessions.reduce((sum, session, index) => {
+      const segment = snappedSegments[index];
+      if (segment?.snapped && segment.path.length > 1) {
+        let meters = 0;
+        for (let i = 1; i < segment.path.length; i += 1) {
+          meters += distanceMeters(segment.path[i - 1], segment.path[i]);
+        }
+        return sum + meters / 1000;
+      }
+      return sum + this.travelKm(pointsOfSession(session));
+    }, 0);
+    // Speeds: GPS speed spikes (bad fixes) are left out; the top speed is the
+    // 95th percentile of reliable readings, the average is distance ÷ time on
+    // the road (not the mean of samples, which over-counts slow crawling).
+    const reliableKmh = points
+      .filter(
+        (p) =>
+          p.speed != null &&
+          p.speed * 3.6 >= 3 &&
+          p.speed * 3.6 <= MAX_SPEED_KMH &&
+          (p.accuracy == null || p.accuracy <= 50),
+      )
+      .map((p) => (p.speed ?? 0) * 3.6)
+      .sort((a, b) => a - b);
+    const maxSpeedKmh = reliableKmh.length
+      ? reliableKmh[
+          Math.min(
+            reliableKmh.length - 1,
+            Math.floor(reliableKmh.length * 0.95),
+          )
+        ]
+      : 0;
+    const avgMovingSpeedKmh =
+      travelMinutes > 1 && distanceKm > 0
+        ? Math.min(
+            maxSpeedKmh || MAX_SPEED_KMH,
+            distanceKm / (travelMinutes / 60),
+          )
+        : 0;
 
     return {
       statusCode: HttpStatus.OK,
@@ -463,18 +513,8 @@ export class DayRouteService {
             visitEvents.reduce((sum, v) => sum + (v.orderValue ?? 0), 0),
           ),
           stops: stopEvents.length,
-          maxSpeedKmh: round(
-            Math.max(0, ...points.map((p) => (p.speed ?? 0) * 3.6)),
-            0,
-          ),
-          avgMovingSpeedKmh: moving.length
-            ? round(
-                (moving.reduce((sum, p) => sum + (p.speed ?? 0), 0) /
-                  moving.length) *
-                  3.6,
-                0,
-              )
-            : 0,
+          maxSpeedKmh: round(maxSpeedKmh, 0),
+          avgMovingSpeedKmh: round(avgMovingSpeedKmh, 0),
           points: points.length,
         },
       },
@@ -527,13 +567,66 @@ export class DayRouteService {
     return result;
   }
 
-  private pathKm(points: Point[]) {
-    let meters = 0;
+  /**
+   * Minutes spent moving: an interval counts when the van covered real ground
+   * (≥ 3 km/h, beyond GPS noise) or the phone reported driving speed. A long
+   * gap (GPS off / no signal) counts only the time needed for its distance.
+   */
+  private movingMinutes(points: Point[]) {
+    let seconds = 0;
     for (let i = 1; i < points.length; i += 1) {
-      meters += distanceMeters(
-        [points[i - 1].latitude, points[i - 1].longitude],
-        [points[i].latitude, points[i].longitude],
+      const a = points[i - 1];
+      const b = points[i];
+      const dt = (b.capturedAt.getTime() - a.capturedAt.getTime()) / 1000;
+      if (dt <= 0) continue;
+      const meters = distanceMeters(
+        [a.latitude, a.longitude],
+        [b.latitude, b.longitude],
       );
+      // both fixes may be off by their accuracy: noise = sum of the two circles
+      const noise = Math.max(20, (a.accuracy ?? 10) + (b.accuracy ?? 10));
+      const moved = meters >= noise && meters / dt >= 0.8;
+      const driving = (b.speed ?? 0) >= 1.5 && (a.speed ?? 0) >= 1.5;
+      if (!moved && !driving) continue;
+      seconds += Math.min(dt, Math.max(300, meters / 5));
+    }
+    return seconds / 60;
+  }
+
+  /**
+   * Distance actually travelled: single-point spikes (A → far B → back near A)
+   * are skipped, and while not moving, wander inside the GPS accuracy circle
+   * does not add up to kilometres.
+   */
+  private travelKm(points: Point[]) {
+    if (points.length < 2) return 0;
+    const at = (p: Point): [number, number] => [p.latitude, p.longitude];
+    const kept: Point[] = [points[0]];
+    for (let i = 1; i < points.length; i += 1) {
+      const a = kept[kept.length - 1];
+      const b = points[i];
+      const c = points[i + 1];
+      if (c) {
+        const ab = distanceMeters(at(a), at(b));
+        const bc = distanceMeters(at(b), at(c));
+        const ac = distanceMeters(at(a), at(c));
+        if (ab > 50 && bc > 50 && ac < Math.min(ab, bc) * 0.5) continue;
+      }
+      kept.push(b);
+    }
+    let meters = 0;
+    let anchor = kept[0];
+    for (let i = 1; i < kept.length; i += 1) {
+      const point = kept[i];
+      const step = distanceMeters(at(anchor), at(point));
+      const noise = Math.max(
+        20,
+        (anchor.accuracy ?? 10) + (point.accuracy ?? 10),
+      );
+      const moving = (point.speed ?? 0) >= 1.5;
+      if (step < noise && !moving) continue;
+      meters += step;
+      anchor = point;
     }
     return meters / 1000;
   }
