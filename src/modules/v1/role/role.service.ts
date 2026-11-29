@@ -17,6 +17,7 @@
  * - RoleId is immutable once created
  */
 
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
   ConflictException,
@@ -38,8 +39,7 @@ import { Status } from 'src/shared/enums/app.enums';
 import { normalizeRoleName } from './role.uitls';
 import * as XLSX from 'xlsx';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
 @Injectable()
 export class RoleService extends MongoRepository<Role> {

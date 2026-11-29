@@ -1,3 +1,4 @@
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import { Types } from 'mongoose';
 /**
  * Day route of a field user
@@ -58,10 +59,10 @@ export type TimelineEvent = {
   sequence?: number;
 };
 
-const TIMEZONE = process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const TIMEZONE = BUSINESS_TIMEZONE;
 
 /** YYYY-MM-DD of an instant in the business timezone. */
-const dayKey = (instant: Date) =>
+export const dayKey = (instant: Date) =>
   new Intl.DateTimeFormat('en-CA', {
     timeZone: TIMEZONE,
     year: 'numeric',
@@ -95,7 +96,7 @@ const zoneOffsetMs = (instant: Date) => {
 };
 
 /** Start / end instants of a business day. */
-const dayBounds = (date: string) => {
+export const dayBounds = (date: string) => {
   const [year, month, day] = date.split('-').map(Number);
   const midnightUtc = Date.UTC(year, month - 1, day);
   const from = new Date(midnightUtc - zoneOffsetMs(new Date(midnightUtc)));

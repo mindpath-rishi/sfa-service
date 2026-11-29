@@ -1,3 +1,4 @@
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
 import { Model } from 'mongoose';
 import { RequestContextStore } from 'src/core/context/request-context';
@@ -11,8 +12,7 @@ import {
 } from 'src/core/database/mongo/schema/device-status.schema';
 import { DeviceHeartbeatDto } from './dto/device-heartbeat.dto';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 const dayKey = (date: Date) =>
   new Intl.DateTimeFormat('en-CA', {
     timeZone: REPORT_TIMEZONE,

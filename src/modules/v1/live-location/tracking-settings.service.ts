@@ -50,7 +50,12 @@ export type ServerTrackingSettings = {
   roadSnapEnabled: boolean;
   stopMinMinutes: number;
   stopRadiusM: number;
+  /** Vehicle drawn on the portal map (display only) */
+  mapVehicleIcon: MapVehicleIcon;
 };
+
+export const MAP_VEHICLE_ICONS = ['van', 'car', 'truck', 'bike', 'arrow'] as const;
+export type MapVehicleIcon = (typeof MAP_VEHICLE_ICONS)[number];
 
 export type TrackingSettings = DeviceTrackingSettings & ServerTrackingSettings;
 
@@ -78,6 +83,7 @@ export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   roadSnapEnabled: true,
   stopMinMinutes: 5,
   stopRadiusM: 75,
+  mapVehicleIcon: 'van',
 };
 
 export const DEVICE_SETTING_KEYS: (keyof DeviceTrackingSettings)[] = [

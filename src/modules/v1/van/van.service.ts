@@ -18,6 +18,7 @@
  * - Soft deletes preserve audit history
  */
 
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
   NotFoundException,
@@ -70,8 +71,7 @@ import { generatePositionId } from '../position/position-id.util';
 import { TextNormalizer } from 'src/shared/utils/text-normalizer.utils';
 import { NormalizeType } from 'src/shared/enums/normalize.enums';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
 @Injectable()
 export class VanService extends MongoRepository<Van> {

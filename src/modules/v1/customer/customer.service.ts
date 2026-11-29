@@ -1,3 +1,4 @@
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import { Status } from 'src/shared/enums/app.enums';
 import { PositionStatus } from 'src/shared/enums/position.enums';
 import { SaleStatus } from 'src/shared/enums/sale.enums';
@@ -54,8 +55,7 @@ import { RequestContextStore } from 'src/core/context/request-context';
 import { BadRequestException } from '@nestjs/common';
 import { OutletVerificationService } from '../outlet-verification/outlet-verification.service';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
 @Injectable()
 export class CustomerService extends MongoRepository<Customer> {

@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+import { MAP_VEHICLE_ICONS } from '../tracking-settings.service';
 import {
   ArrayMaxSize,
   IsArray,
@@ -126,6 +127,11 @@ export class TrackingSettingsDto extends DeviceTrackingSettingsDto {
   @Min(10)
   @Max(500)
   stopRadiusM?: number;
+
+  @ApiPropertyOptional({ enum: MAP_VEHICLE_ICONS })
+  @IsOptional()
+  @IsIn(MAP_VEHICLE_ICONS)
+  mapVehicleIcon?: (typeof MAP_VEHICLE_ICONS)[number];
 }
 
 export class TrackingOverrideDto {

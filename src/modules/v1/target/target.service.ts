@@ -1,3 +1,4 @@
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
   NotFoundException,
@@ -30,8 +31,7 @@ import { UpdateFocusedPackTargetDto } from './dto/update-focused-pack-target.dto
 import { FocusedPackTargetQueryDto } from './dto/focused-pack-target-query.dto';
 import { BulkUploadFocusedPackTargetsDto } from './dto/bulk-upload-focused-pack-targets.dto';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
 @Injectable()
 export class TargetService extends MongoRepository<Target> {

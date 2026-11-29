@@ -1,3 +1,4 @@
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
   NotFoundException,
@@ -32,8 +33,7 @@ import { SaleStatus } from 'src/shared/enums/sale.enums';
 import * as XLSX from 'xlsx';
 import { ClientSession } from 'mongoose';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
 @Injectable()
 export class RouteService extends MongoRepository<Route> {

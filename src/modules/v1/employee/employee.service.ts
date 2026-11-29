@@ -18,6 +18,7 @@
  * - Soft deletes are used to preserve audit history
  */
 
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
   NotFoundException,
@@ -91,8 +92,7 @@ import type { VehicleBreakdownReportQueryDto } from '../report/dto/timeline-repo
 import { ProductCategory } from 'src/core/database/mongo/schema/product-category';
 import { Market } from 'src/core/database/mongo/schema/market.schema';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 const DEFAULT_EMPLOYEE_PASSWORD = 'Sfa@2026';
 
 const parseCalendarDate = (value?: string) => {

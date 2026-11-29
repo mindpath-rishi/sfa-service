@@ -19,6 +19,7 @@
  * - Soft deletes preserve audit history
  */
 
+import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
   NotFoundException,
@@ -58,8 +59,7 @@ import {
 import { WorkSessionStatus } from 'src/shared/enums/work-session.enums';
 import { SchemeService } from '../scheme/scheme.service';
 
-const REPORT_TIMEZONE =
-  process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
+const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
 const round4 = (value: number) => Number(value.toFixed(4));
 

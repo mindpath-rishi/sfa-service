@@ -1,3 +1,4 @@
+import './core/config/timezone'; // first: sets the business time zone (TZ)
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { RequestMethod, ValidationPipe, VersioningType } from '@nestjs/common';
@@ -9,6 +10,7 @@ import { ResponseInterceptor } from './core/interceptors/response.interceptor';
 import * as bodyParser from 'body-parser';
 import { Logger, PinoLogger } from 'nestjs-pino';
 import cookieParser from 'cookie-parser';
+import { utcIsoMiddleware } from './core/middlewares/utc-iso.middleware';
 import { API_MODULE, API_PREFIX, V1 } from './shared/constants/api.constants';
 import {
   BODY_PARSER_LIMIT,
@@ -70,6 +72,8 @@ async function bootstrap() {
   /* ---------------- REQUEST SIZE LIMIT ---------------- */
   app.use(bodyParser.json({ limit: BODY_PARSER_LIMIT }));
   app.use(bodyParser.urlencoded({ extended: true, limit: BODY_PARSER_LIMIT }));
+  // Store every time as UTC ISO-8601, whatever zone the client sent
+  app.use(utcIsoMiddleware);
 
   /* ---------------- CORS (COOKIE + SWAGGER SAFE) ---------------- */
   app.enableCors({
