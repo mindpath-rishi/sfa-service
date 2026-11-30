@@ -226,15 +226,40 @@ export class ExpenseService
     }
 
     const now = new Date();
+    const actionBy = RequestContextStore.getStore()?.userId;
     const update: Partial<Expense> = {
       status: dto.status,
-      actionBy: RequestContextStore.getStore()?.userId,
+      actionBy,
       actionAt: now,
       actionRemarks: dto.remarks,
     };
     if (dto.status === ExpenseStatus.SYNCED_TO_ERP) update.erpSyncedAt = now;
 
-    const doc = await this.updateOne({ expenseId }, update, { new: true });
+    // Legacy requests have no history yet: keep their earlier action too
+    const history = existing.statusHistory?.length
+      ? []
+      : existing.actionAt
+        ? [
+            {
+              status: existing.status,
+              by: existing.actionBy,
+              at: existing.actionAt,
+              remarks: existing.actionRemarks,
+            },
+          ]
+        : [];
+    history.push({
+      status: dto.status,
+      by: actionBy,
+      at: now,
+      remarks: dto.remarks,
+    });
+
+    const doc = await this.updateOne(
+      { expenseId },
+      { $set: update, $push: { statusHistory: { $each: history } } },
+      { new: true },
+    );
     return { statusCode: HttpStatus.OK, message: EXPENSE.UPDATED, data: doc };
   }
 

@@ -19,6 +19,13 @@ import { ExpenseOption, ExpenseStatus } from 'src/shared/enums/expense.enums';
 
 export type ExpenseDocument = HydratedDocument<Expense>;
 
+export type ExpenseStatusChange = {
+  status: ExpenseStatus;
+  by?: string;
+  at: Date;
+  remarks?: string;
+};
+
 @Schema({ timestamps: true, collection: 'expenses' })
 export class Expense {
   /* ======================================================
@@ -150,6 +157,21 @@ export class Expense {
 
   @Prop({ type: Date })
   erpSyncedAt?: Date;
+
+  /** Every status change (approve / reject / ERP sync), oldest first */
+  @Prop({
+    type: [
+      {
+        _id: false,
+        status: { type: String, enum: ExpenseStatus },
+        by: String,
+        at: Date,
+        remarks: String,
+      },
+    ],
+    default: [],
+  })
+  statusHistory?: ExpenseStatusChange[];
 }
 
 export const ExpenseSchema = SchemaFactory.createForClass(Expense);

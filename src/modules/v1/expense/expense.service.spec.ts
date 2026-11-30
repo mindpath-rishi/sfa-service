@@ -281,7 +281,10 @@ describe('ExpenseService', () => {
       .spyOn(service, 'updateOne')
       .mockImplementation((filter, update) => {
         const row = byId(filter);
-        Object.assign(row, update);
+        const u = update as Record<string, any>;
+        Object.assign(row, u.$set ?? u);
+        for (const [k, v] of Object.entries<any>(u.$push ?? {}))
+          (row as any)[k] = [...((row as any)[k] ?? []), ...(v.$each ?? [v])];
         return Promise.resolve(row as never);
       });
     repoSoftDelete = jest
@@ -698,6 +701,9 @@ describe('ExpenseService', () => {
         status: to,
         actionBy: 'ADMIN-1',
         actionRemarks: 'ok',
+        statusHistory: [
+          expect.objectContaining({ status: to, by: 'ADMIN-1', remarks: 'ok' }),
+        ],
       });
     });
 
