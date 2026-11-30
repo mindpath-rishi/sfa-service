@@ -75,6 +75,14 @@ export class ExpenseController {
     return this.service.findMine(query);
   }
 
+  @Get('me/:expenseId')
+  @ApiOperation({ summary: 'One of my expense requests' })
+  @ApiNotFoundResponse()
+  @ApiParam({ name: 'expenseId' })
+  async findMineById(@Param('expenseId') expenseId: string) {
+    return this.service.findMineById(expenseId);
+  }
+
   /* ================= REFERENCE TABLES ================= */
 
   @Get('config/rates')

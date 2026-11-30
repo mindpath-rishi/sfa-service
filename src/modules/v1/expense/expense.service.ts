@@ -188,6 +188,16 @@ export class ExpenseService
     return this.findAll({ ...query, userId: this.currentUserId() });
   }
 
+  /** Detail of a request owned by the caller (404 for anyone else's) */
+  async findMineById(expenseId: string) {
+    const doc = await this.findOne(
+      { expenseId, userId: this.currentUserId() },
+      { lean: true },
+    );
+    if (!doc) throw new NotFoundException(EXPENSE.NOT_FOUND);
+    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data: doc };
+  }
+
   /* ======================================================
    * ADMIN
    * ====================================================== */
