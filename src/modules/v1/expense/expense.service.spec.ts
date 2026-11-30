@@ -437,6 +437,31 @@ describe('ExpenseService', () => {
       expect(data.toBeAdjustedDays).toBe(0);
     });
 
+    it('adds days carried forward by the previous cycle', async () => {
+      previousCycle({ carryForwardDays: 2 });
+      present(
+        PREV_MON,
+        d(2026, 11, 17),
+        d(2026, 11, 18),
+        d(2026, 11, 19),
+        d(2026, 11, 20),
+        PREV_SAT,
+      );
+
+      const { data } = await run(() => service.preview());
+
+      expect(data.toBeAdjustedDays).toBe(2);
+      expect(data.carryForwardDays).toBe(0);
+      expect(data.payableDays).toBe(4);
+    });
+
+    it('blocks a request while the previous one is still pending', async () => {
+      previousCycle({ status: ExpenseStatus.PENDING });
+      await expect(run(() => service.preview())).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
     it('uses only the most recent previous cycle', async () => {
       previousCycle();
       expenses.push({
@@ -451,14 +476,15 @@ describe('ExpenseService', () => {
       expect(data.previousExpenseId).toBe('EXP-PREV');
     });
 
-    it('does not let payable days go below zero', async () => {
+    it('does not let payable days go below zero and carries the rest forward', async () => {
       at(d(2026, 11, 27, 8)); // Friday, absent Monday → 2 days
       previousCycle(); // fully absent → 6 days to adjust
 
       const { data } = await run(() => service.preview());
 
       expect(data.noOfDays).toBe(2);
-      expect(data.toBeAdjustedDays).toBe(6);
+      expect(data.toBeAdjustedDays).toBe(2);
+      expect(data.carryForwardDays).toBe(4);
       expect(data.payableDays).toBe(0);
       expect(data.withdrawalCharges).toBe(0);
       expect(data.totalAmount).toBe(0);
@@ -667,6 +693,7 @@ describe('ExpenseService', () => {
 
     it('allows a request in the following week and adjusts from this one', async () => {
       await run(() => service.create());
+      expenses[0].status = ExpenseStatus.APPROVED;
       present(MON, d(2026, 11, 24), d(2026, 11, 25)); // absent Thu, Fri, Sat
       at(d(2026, 11, 30, 8)); // next Monday
 

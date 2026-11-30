@@ -627,10 +627,13 @@ export class ExpenseService
     const noOfDays = inclusiveDays(fromDate, toDate);
 
     // Previous-cycle adjustment
-    const { previousExpenseId, adjustedDates } =
+    const { previousExpenseId, adjustedDates, carriedInDays } =
       await this.previousCycleAbsence(userId, weekStart);
-    const toBeAdjustedDays = adjustedDates.length;
-    const payableDays = Math.max(0, noOfDays - toBeAdjustedDays);
+    // Absences of the previous cycle + days it could not absorb itself
+    const pendingAdjustDays = adjustedDates.length + carriedInDays;
+    const toBeAdjustedDays = Math.min(pendingAdjustDays, noOfDays);
+    const carryForwardDays = pendingAdjustDays - toBeAdjustedDays;
+    const payableDays = noOfDays - toBeAdjustedDays;
 
     // Per Day Value mapped to the employee (falls back to the default rate)
     const rate = await this.resolveRate(employee);
@@ -664,6 +667,7 @@ export class ExpenseService
       toDate,
       noOfDays,
       toBeAdjustedDays,
+      carryForwardDays,
       adjustedDates,
       previousExpenseId,
       payableDays,
@@ -687,7 +691,19 @@ export class ExpenseService
       { lean: true, sort: { weekStart: -1 } },
     );
 
-    if (!previous) return { previousExpenseId: undefined, adjustedDates: [] };
+    if (!previous) {
+      return {
+        previousExpenseId: undefined,
+        adjustedDates: [] as Date[],
+        carriedInDays: 0,
+      };
+    }
+
+    // A pending request may still be rejected (never paid); adjusting against
+    // it now would deduct unpaid days. Wait for its decision first.
+    if (previous.status === ExpenseStatus.PENDING) {
+      throw new BadRequestException(EXPENSE.PREVIOUS_PENDING);
+    }
 
     const from = startOfDay(new Date(previous.fromDate));
     const to = endOfDay(new Date(previous.toDate));
@@ -712,7 +728,11 @@ export class ExpenseService
       if (!worked.has(dayKey(d))) adjustedDates.push(d);
     }
 
-    return { previousExpenseId: previous.expenseId, adjustedDates };
+    return {
+      previousExpenseId: previous.expenseId,
+      adjustedDates,
+      carriedInDays: Number(previous.carryForwardDays ?? 0),
+    };
   }
 
   private async hasAttendance(userId: string, day: Date) {

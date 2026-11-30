@@ -6,6 +6,8 @@ export const EXPENSE = {
   DELETED: 'Expense deleted successfully',
   NOT_FOUND: 'Expense not found',
   DUPLICATE: 'Expense request already raised for this week',
+  PREVIOUS_PENDING:
+    'Previous expense request is still pending approval. Raise a new request after it is approved or rejected.',
   WINDOW_CLOSED:
     'Expense request window is closed. Requests can be raised Monday to Saturday.',
   EMPLOYEE_NOT_FOUND: 'Employee not found',

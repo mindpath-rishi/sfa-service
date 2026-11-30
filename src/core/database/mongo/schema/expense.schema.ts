@@ -91,6 +91,10 @@ export class Expense {
   @Prop({ required: true, type: Number, min: 0, default: 0 })
   toBeAdjustedDays!: number;
 
+  // Adjustment days that did not fit in this cycle; deducted in the next one
+  @Prop({ type: Number, min: 0, default: 0 })
+  carryForwardDays!: number;
+
   // Absent dates of previous cycle (audit trail for adjustment)
   @Prop({ type: [Date], default: [] })
   adjustedDates!: Date[];
