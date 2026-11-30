@@ -92,7 +92,10 @@ export class LiveLocationService {
     const now = Date.now();
     const pointTime = capturedAt ? new Date(capturedAt).getTime() : now;
     // Queued offline points are old: they say nothing about being online now
-    if (!Number.isFinite(pointTime) || now - pointTime > BATTERY_MAX_POINT_AGE_MS) {
+    if (
+      !Number.isFinite(pointTime) ||
+      now - pointTime > BATTERY_MAX_POINT_AGE_MS
+    ) {
       return;
     }
 
@@ -157,9 +160,10 @@ export class LiveLocationService {
       this.trackingSettings.forUser(update.employeeId).maxAccuracyM,
     );
     if (reason !== null) return false;
-    // GPS drift: the filter held the marker on its last position
+    // GPS fluctuation: the filter held the marker on its last position
     update.location.latitude = point.latitude;
     update.location.longitude = point.longitude;
+    update.location.speed = point.speed ?? null;
     return true;
   }
 

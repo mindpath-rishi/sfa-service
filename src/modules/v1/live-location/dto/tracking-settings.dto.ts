@@ -128,6 +128,88 @@ export class TrackingSettingsDto extends DeviceTrackingSettingsDto {
   @Max(500)
   stopRadiusM?: number;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  fluctuationFilterEnabled?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(60)
+  @Max(300)
+  fluctuationMaxSpeedKmh?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(50)
+  @Max(5000)
+  fluctuationImpossibleMinM?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  fluctuationMovingSpeedKmh?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(200)
+  fluctuationJitterRadiusM?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(20)
+  @Max(500)
+  fluctuationCoarseAccuracyM?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(10)
+  @Max(1000)
+  fluctuationSpikeMinM?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(15)
+  @Max(900)
+  fluctuationSuspectTimeoutSec?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(20)
+  stopExcursionMaxPoints?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  stopExcursionMaxMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(60)
+  stopMergeGapMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(2000)
+  fluctuationLegMinM?: number;
+
   @ApiPropertyOptional({ enum: MAP_VEHICLE_ICONS })
   @IsOptional()
   @IsIn(MAP_VEHICLE_ICONS)

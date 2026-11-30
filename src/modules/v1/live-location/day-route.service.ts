@@ -22,10 +22,8 @@ import { MongoService } from 'src/core/database/mongo/mongo.service';
 import { LocationPointsStore } from './location-points.store';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { PlaceNameService } from './place-name.service';
-import {
-  BACKGROUND_MIN_ACCURACY_LIMIT_M,
-  isAccuracyDrift,
-} from './location-drift';
+import { BACKGROUND_MIN_ACCURACY_LIMIT_M } from './location-drift';
+import { removeFluctuations } from './location-fluctuation';
 import {
   distanceMeters,
   RoadSnapService,
@@ -384,6 +382,7 @@ export class DayRouteService {
     );
 
     // Travel legs between consecutive anchors, measured along the trail.
+    const settings = this.trackingSettings.current;
     const timeline: TimelineEvent[] = [];
     anchors.forEach((event, index) => {
       timeline.push(event);
@@ -397,6 +396,13 @@ export class DayRouteService {
       );
       const km = this.travelKm(legPoints);
       if (km < 0.05) return;
+      // Fluctuation "trip": barely any distance and no real movement
+      if (
+        settings.fluctuationFilterEnabled &&
+        km * 1000 < settings.fluctuationLegMinM &&
+        this.movingMinutes(legPoints) < 1
+      )
+        return;
       timeline.push({
         id: `travel-${index}`,
         type: 'TRAVEL',
@@ -533,39 +539,40 @@ export class DayRouteService {
       this.trackingSettings.current.maxAccuracyM,
       BACKGROUND_MIN_ACCURACY_LIMIT_M,
     );
-    const result: Point[] = [];
+    const valid: Point[] = [];
     for (const point of points) {
       if (!Number.isFinite(point.latitude) || !Number.isFinite(point.longitude))
         continue;
       if (point.accuracy != null && point.accuracy > accuracyLimit) continue;
-      const previous = result[result.length - 1];
-      if (previous) {
-        const meters = distanceMeters(
+      const previous = valid[valid.length - 1];
+      if (
+        previous &&
+        point.capturedAt.getTime() <= previous.capturedAt.getTime() &&
+        distanceMeters(
           [previous.latitude, previous.longitude],
           [point.latitude, point.longitude],
-        );
-        const seconds =
-          (point.capturedAt.getTime() - previous.capturedAt.getTime()) / 1000;
-        if (seconds <= 0 && meters < 1) continue;
-        if (
-          seconds > 0 &&
-          (meters / seconds) * 3.6 > MAX_SPEED_KMH &&
-          meters > 300
-        )
-          continue;
-        if (isAccuracyDrift(previous.accuracy, point, meters)) {
-          result.push({
-            ...point,
-            latitude: previous.latitude,
-            longitude: previous.longitude,
-            accuracy: previous.accuracy,
-          });
-          continue;
-        }
-      }
-      result.push(point);
+        ) < 1
+      )
+        continue;
+      valid.push(point);
     }
-    return result;
+    // Spikes, impossible jumps, coarse network fixes, drift and jitter
+    // (points stored before the write-time filter existed still have them).
+    return removeFluctuations(
+      valid.map((point) => ({
+        point,
+        lat: point.latitude,
+        lng: point.longitude,
+        t: point.capturedAt.getTime(),
+        acc: point.accuracy,
+        spd: point.speed,
+      })),
+    ).map(({ point, lat, lng, acc }) => ({
+      ...point,
+      latitude: lat,
+      longitude: lng,
+      accuracy: acc ?? undefined,
+    }));
   }
 
   /**
@@ -632,40 +639,83 @@ export class DayRouteService {
     return meters / 1000;
   }
 
-  /** Places the user stayed within STOP_RADIUS_METERS for ≥ STOP_MIN_MINUTES. */
+  /**
+   * Places the user stayed within STOP_RADIUS_METERS for ≥ STOP_MIN_MINUTES.
+   * A short excursion outside the radius that comes back (GPS spike) does not
+   * end the stop, and stops at the same place split by a short gap are merged.
+   */
   private detectStops(points: Point[]) {
+    const settings = this.trackingSettings.current;
     const {
       stopRadiusM: STOP_RADIUS_METERS,
       stopMinMinutes: STOP_MIN_MINUTES,
-    } = this.trackingSettings.current;
-    const stops: {
+    } = settings;
+    const filterOn = settings.fluctuationFilterEnabled;
+    const STOP_EXCURSION_MAX_POINTS = filterOn
+      ? settings.stopExcursionMaxPoints
+      : 0;
+    const STOP_EXCURSION_MAX_MS = settings.stopExcursionMaxMinutes * 60_000;
+    const STOP_MERGE_GAP_MS = filterOn
+      ? settings.stopMergeGapMinutes * 60_000
+      : -1;
+    type Stop = {
       latitude: number;
       longitude: number;
       start: string;
       end: string;
       durationMinutes: number;
-    }[] = [];
+    };
+    const inside = (anchor: Point, p: Point) =>
+      distanceMeters(
+        [anchor.latitude, anchor.longitude],
+        [p.latitude, p.longitude],
+      ) <= STOP_RADIUS_METERS;
+
+    const stops: Stop[] = [];
     let i = 0;
     while (i < points.length) {
       const anchor = points[i];
-      let j = i + 1;
       let sumLat = anchor.latitude;
       let sumLng = anchor.longitude;
-      while (
-        j < points.length &&
-        distanceMeters(
-          [anchor.latitude, anchor.longitude],
-          [points[j].latitude, points[j].longitude],
-        ) <= STOP_RADIUS_METERS
-      ) {
-        sumLat += points[j].latitude;
-        sumLng += points[j].longitude;
-        j += 1;
+      let count = 1;
+      let lastIn = i;
+      let j = i + 1;
+      while (j < points.length) {
+        if (inside(anchor, points[j])) {
+          sumLat += points[j].latitude;
+          sumLng += points[j].longitude;
+          count += 1;
+          lastIn = j;
+          j += 1;
+          continue;
+        }
+        // Outside: does the track come back within a short excursion?
+        let k = j;
+        while (
+          k < points.length &&
+          k - j < STOP_EXCURSION_MAX_POINTS &&
+          points[k].capturedAt.getTime() -
+            points[lastIn].capturedAt.getTime() <=
+            STOP_EXCURSION_MAX_MS &&
+          !inside(anchor, points[k])
+        )
+          k += 1;
+        if (
+          k < points.length &&
+          k - j < STOP_EXCURSION_MAX_POINTS &&
+          inside(anchor, points[k]) &&
+          points[k].capturedAt.getTime() -
+            points[lastIn].capturedAt.getTime() <=
+            STOP_EXCURSION_MAX_MS
+        ) {
+          j = k; // skip the spike, keep the stop going
+          continue;
+        }
+        break;
       }
-      const last = points[j - 1];
+      const last = points[lastIn];
       const minutes = minutesBetween(anchor.capturedAt, last.capturedAt);
       if (minutes >= STOP_MIN_MINUTES) {
-        const count = j - i;
         stops.push({
           latitude: sumLat / count,
           longitude: sumLng / count,
@@ -673,11 +723,43 @@ export class DayRouteService {
           end: last.capturedAt.toISOString(),
           durationMinutes: minutes,
         });
-        i = j;
+        i = lastIn + 1;
       } else {
         i += 1;
       }
     }
-    return stops;
+
+    // Merge stops at the same place split by a short gap (fluctuation)
+    const merged: Stop[] = [];
+    for (const stop of stops) {
+      const previous = merged[merged.length - 1];
+      if (
+        previous &&
+        new Date(stop.start).getTime() - new Date(previous.end).getTime() <=
+          STOP_MERGE_GAP_MS &&
+        distanceMeters(
+          [previous.latitude, previous.longitude],
+          [stop.latitude, stop.longitude],
+        ) <= STOP_RADIUS_METERS
+      ) {
+        const total = previous.durationMinutes + stop.durationMinutes || 1;
+        previous.latitude =
+          (previous.latitude * previous.durationMinutes +
+            stop.latitude * stop.durationMinutes) /
+          total;
+        previous.longitude =
+          (previous.longitude * previous.durationMinutes +
+            stop.longitude * stop.durationMinutes) /
+          total;
+        previous.end = stop.end;
+        previous.durationMinutes = minutesBetween(
+          new Date(previous.start),
+          new Date(previous.end),
+        );
+        continue;
+      }
+      merged.push({ ...stop });
+    }
+    return merged;
   }
 }

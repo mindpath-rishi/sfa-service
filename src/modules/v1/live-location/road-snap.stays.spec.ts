@@ -30,7 +30,10 @@ describe('RoadSnapService – stays keep their real position', () => {
             matchings: [
               {
                 geometry: {
-                  coordinates: coords.map(([lng, lat]) => [lng, lat + ROAD_OFFSET_LAT]),
+                  coordinates: coords.map(([lng, lat]) => [
+                    lng,
+                    lat + ROAD_OFFSET_LAT,
+                  ]),
                 },
               },
             ],

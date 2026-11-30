@@ -1169,7 +1169,7 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
     };
   }
 
-  async adminApprove(vanInventoryTopupId: string) {
+  async adminApprove(vanInventoryTopupId: string, remarks?: string) {
     const updated = await this.withTransaction(async (session) => {
       const topup = await this.findOne({ vanInventoryTopupId }, { session });
 
@@ -1248,6 +1248,9 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
             totalApprovedValue,
             adminResolvedAt: new Date(),
             adminResolvedBy: RequestContextStore.getStore()?.userId,
+            ...(remarks?.trim()
+              ? { adminApprovalRemarks: remarks.trim().slice(0, 500) }
+              : {}),
           },
           $unset: {
             adminRejectionReason: 1,

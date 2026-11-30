@@ -48,8 +48,11 @@ export class StockUnloadRequestController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Approve stock unload and reset van inventory' })
   @ApiParam({ name: 'unloadRequestId' })
-  approve(@Param('unloadRequestId') unloadRequestId: string) {
-    return this.service.approve(unloadRequestId);
+  approve(
+    @Param('unloadRequestId') unloadRequestId: string,
+    @Body() body: { remarks?: string },
+  ) {
+    return this.service.approve(unloadRequestId, body?.remarks);
   }
 
   @Permissions('WORK_SESSION_VIEW')

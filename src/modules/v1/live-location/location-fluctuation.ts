@@ -1,0 +1,220 @@
+/**
+ * GPS fluctuation detection
+ * -------------------------
+ * A phone that is not really moving still reports positions that wander or
+ * jump. Those "fluctuations" must not be stored as route points and must not
+ * create travel legs or extra stops on the day timeline.
+ *
+ * Every new fix P is compared with the last accepted fix L (and, for spikes,
+ * with the fix that follows it):
+ *
+ *  1. IMPOSSIBLE_SPEED  L→P implies > 160 km/h over > 300 m          → drop
+ *  2. COARSE_JUMP       P is a Wi-Fi / cell fix (≥ 2× worse accuracy,
+ *                       ≥ 50 m) that lands outside L but inside its own
+ *                       error circle, device reports no speed           → drop
+ *  3. DRIFT             jump fits inside either fix's accuracy circle
+ *                       (≤ 200 m) and the device reports no speed       → hold (L's position)
+ *  4. JITTER            < max(25 m, accL + accP) and no reported
+ *                       speed: wander while standing still              → hold
+ *  5. SPIKE (2-step)    P is far (> noise, ≥ 50 m) with no reported
+ *                       speed → held as a *suspect*. When the next fix N
+ *                       arrives back near L (and away from P) P was a
+ *                       one-off spike                                   → drop P
+ *                       otherwise P was a real move                     → accept P
+ *
+ * "Reported speed" = the device's own Doppler speed ≥ 1.4 m/s (≈ 5 km/h);
+ * when the phone says it is moving we always trust the movement.
+ */
+import { isAccuracyDrift, isMoreAccurateFix } from './location-drift';
+
+export type Fix = {
+  lat: number;
+  lng: number;
+  /** epoch ms */
+  t: number;
+  acc?: number | null;
+  spd?: number | null;
+};
+
+export type FluctuationReason =
+  | 'IMPOSSIBLE_SPEED'
+  | 'COARSE_JUMP'
+  | 'DRIFT'
+  | 'JITTER'
+  | 'SPIKE_SUSPECT';
+
+export type FixVerdict =
+  | { action: 'accept' }
+  | { action: 'hold'; reason: 'DRIFT' | 'JITTER' }
+  | { action: 'drop'; reason: 'IMPOSSIBLE_SPEED' | 'COARSE_JUMP' }
+  | { action: 'suspect'; reason: 'SPIKE_SUSPECT' };
+
+/** Admin controlled (tracking settings → Fluctuation filter); these are the defaults. */
+export type FluctuationParams = {
+  ENABLED: boolean;
+  MAX_SPEED_MPS: number;
+  IMPOSSIBLE_MIN_METERS: number;
+  MOVING_SPEED_MPS: number;
+  JITTER_MIN_RADIUS_M: number;
+  COARSE_MIN_ACCURACY_M: number;
+  SPIKE_MIN_METERS: number;
+  /** A suspect not followed by another fix within this time is accepted. */
+  SUSPECT_TIMEOUT_MS: number;
+};
+
+export const DEFAULT_FLUCTUATION: Readonly<FluctuationParams> = {
+  ENABLED: true,
+  MAX_SPEED_MPS: 160 / 3.6,
+  IMPOSSIBLE_MIN_METERS: 300,
+  MOVING_SPEED_MPS: 1.4,
+  JITTER_MIN_RADIUS_M: 25,
+  COARSE_MIN_ACCURACY_M: 50,
+  SPIKE_MIN_METERS: 50,
+  SUSPECT_TIMEOUT_MS: 2 * 60_000,
+};
+
+export const FLUCTUATION: FluctuationParams = { ...DEFAULT_FLUCTUATION };
+
+export const setFluctuationParams = (next: Partial<FluctuationParams>) => {
+  Object.assign(FLUCTUATION, DEFAULT_FLUCTUATION, next);
+};
+
+const DEFAULT_ACC = 10;
+
+export const fixDistance = (a: Fix, b: Fix) => {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLng = (b.lng - a.lng) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 12_742_000 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+};
+
+/** Both fixes may be off by their accuracy: the jump that is still "noise". */
+export const noiseRadius = (a: Fix, b: Fix) =>
+  Math.max(
+    FLUCTUATION.JITTER_MIN_RADIUS_M,
+    Number(a.acc ?? DEFAULT_ACC) + Number(b.acc ?? DEFAULT_ACC),
+  );
+
+const reportsMoving = (fix: Fix) =>
+  fix.spd != null && Number(fix.spd) >= FLUCTUATION.MOVING_SPEED_MPS;
+
+/** Classifies P against the last accepted fix L. */
+export function classifyFix(last: Fix, point: Fix): FixVerdict {
+  const meters = fixDistance(last, point);
+  const seconds = (point.t - last.t) / 1000;
+  const moving = reportsMoving(point);
+
+  // Filter switched off: only the original drift hold applies
+  if (!FLUCTUATION.ENABLED) {
+    return isAccuracyDrift(
+      last.acc,
+      { accuracy: point.acc, speed: point.spd },
+      meters,
+    )
+      ? { action: 'hold', reason: 'DRIFT' }
+      : { action: 'accept' };
+  }
+
+  // 1. physically impossible jump
+  if (
+    seconds > 0 &&
+    meters > FLUCTUATION.IMPOSSIBLE_MIN_METERS &&
+    meters / seconds > FLUCTUATION.MAX_SPEED_MPS
+  ) {
+    return { action: 'drop', reason: 'IMPOSSIBLE_SPEED' };
+  }
+
+  // A clearly better fix (GPS after a network guess) always replaces the old one
+  if (isMoreAccurateFix(last.acc, point.acc)) return { action: 'accept' };
+
+  // 2. rough network fix contradicting a good GPS fix
+  const lastAcc = Number(last.acc ?? DEFAULT_ACC);
+  const pointAcc = Number(point.acc ?? 0);
+  if (
+    !moving &&
+    pointAcc >= FLUCTUATION.COARSE_MIN_ACCURACY_M &&
+    pointAcc >= lastAcc * 2 &&
+    meters > lastAcc &&
+    meters <= pointAcc * 2
+  ) {
+    return { action: 'drop', reason: 'COARSE_JUMP' };
+  }
+
+  // 3. drift inside the accuracy circle
+  if (
+    isAccuracyDrift(last.acc, { accuracy: point.acc, speed: point.spd }, meters)
+  )
+    return { action: 'hold', reason: 'DRIFT' };
+
+  // 4. jitter while standing still (a still phone hops instantly, so no speed test)
+  if (
+    !moving &&
+    meters < noiseRadius(last, point)
+  ) {
+    return { action: 'hold', reason: 'JITTER' };
+  }
+
+  // 5. far jump with no reported movement: wait for the next fix to decide
+  if (
+    !moving &&
+    meters >= Math.max(FLUCTUATION.SPIKE_MIN_METERS, noiseRadius(last, point))
+  ) {
+    return { action: 'suspect', reason: 'SPIKE_SUSPECT' };
+  }
+
+  return { action: 'accept' };
+}
+
+/**
+ * Resolves a suspect P with the fix that followed it (N): P was a spike when
+ * N is back near L and not near P.
+ */
+export function isSpike(last: Fix, suspect: Fix, next: Fix) {
+  if (next.t - suspect.t > FLUCTUATION.SUSPECT_TIMEOUT_MS) return false;
+  const backHome = fixDistance(last, next) <= noiseRadius(last, next);
+  const awayFromSuspect =
+    fixDistance(suspect, next) > noiseRadius(suspect, next);
+  return backHome && awayFromSuspect;
+}
+
+/**
+ * Batch version for stored / historical points: returns the fixes that are
+ * real positions (fluctuations dropped, held fixes moved onto the held place).
+ */
+export function removeFluctuations<T extends Fix>(fixes: T[]): T[] {
+  const out: T[] = [];
+  let suspect: T | null = null;
+  for (const raw of fixes) {
+    const point = { ...raw };
+    let last = out[out.length - 1];
+    if (!last) {
+      out.push(point);
+      continue;
+    }
+    if (suspect) {
+      const s = suspect;
+      suspect = null;
+      if (!isSpike(last, s, point)) {
+        out.push(s);
+        last = s;
+      }
+    }
+    const verdict = classifyFix(last, point);
+    if (verdict.action === 'drop') continue;
+    if (verdict.action === 'suspect') {
+      suspect = point;
+      continue;
+    }
+    if (verdict.action === 'hold') {
+      point.lat = last.lat;
+      point.lng = last.lng;
+      point.acc = last.acc;
+    }
+    out.push(point);
+  }
+  if (suspect) out.push(suspect);
+  return out;
+}

@@ -221,6 +221,15 @@ export class CreateEmployeeDto {
   @IsEnum(UserStatus)
   status?: UserStatus;
 
+  @ApiPropertyOptional({
+    description: 'Reason / remarks for the latest approve or reject action',
+    maxLength: 500,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  statusRemarks?: string;
+
   /**
    * Permission Overrides
    * --------------------

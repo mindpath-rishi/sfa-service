@@ -149,6 +149,10 @@ export class Employee {
     default: UserStatus.ACTIVE,
   })
   status!: UserStatus;
+
+  /** Reason given on the latest approve / reject action */
+  @Prop({ type: String })
+  statusRemarks?: string;
 }
 
 export const EmployeeSchema = SchemaFactory.createForClass(Employee);

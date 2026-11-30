@@ -145,6 +145,9 @@ export class VanInventoryTopup {
   @Prop({ type: String })
   adminRejectionReason?: string;
 
+  @Prop({ type: String })
+  adminApprovalRemarks?: string;
+
   @Prop({ type: String, index: true })
   erpRequestNo?: string;
 

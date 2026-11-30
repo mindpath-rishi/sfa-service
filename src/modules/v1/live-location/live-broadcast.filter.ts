@@ -1,5 +1,6 @@
 import { distanceMeters } from './road-snap.service';
-import { accuracyLimitFor, isAccuracyDrift } from './location-drift';
+import { accuracyLimitFor } from './location-drift';
+import { classifyFix, isSpike, type Fix } from './location-fluctuation';
 
 /** Same limits the day-route cleaner uses, so live and history agree. */
 export const LIVE_MAX_SPEED_KMH = 160;
@@ -32,18 +33,30 @@ type Last = {
   accuracy: number | null;
   time: number;
   jumps: number;
+  /** Far jump not shown yet: the next fix decides if it was a GPS spike */
+  suspect?: Fix;
 };
 
 /**
  * Decides which received points are pushed to the live map. Storage has its own
  * filter (LocationPointsStore); this one keeps the live marker from jumping to
  * Wi-Fi / cell fixes, GPS spikes, or older points that arrive late (offline
- * batches). Rejected points are still stored when storage accepts them, so day
- * routes are unaffected. GPS drift while standing still is accepted, but the
- * point's coordinates are moved back onto the held position.
+ * batches). GPS fluctuation (drift, jitter, spikes, Wi-Fi / cell jumps — see
+ * location-fluctuation.ts) is accepted for freshness, but the point is moved
+ * back onto the last real position with speed 0, so a user standing still
+ * does not wander on the map.
  */
 export class LiveBroadcastFilter {
   private readonly last = new Map<string, Last>();
+
+  private fixOf(last: Last): Fix {
+    return {
+      lat: last.latitude,
+      lng: last.longitude,
+      t: last.time,
+      acc: last.accuracy,
+    };
+  }
 
   check(
     point: LivePoint,
@@ -70,21 +83,45 @@ export class LiveBroadcastFilter {
         [point.latitude, point.longitude],
       );
       const kmh = (meters / (elapsedMs / 1000)) * 3.6;
-      if (
+      const impossible =
         elapsedMs < JUMP_RESET_MS &&
         meters > JUMP_MIN_METERS &&
-        kmh > LIVE_MAX_SPEED_KMH &&
-        previous.jumps + 1 < JUMP_CONFIRMATIONS
-      ) {
+        kmh > LIVE_MAX_SPEED_KMH;
+      if (impossible && previous.jumps + 1 < JUMP_CONFIRMATIONS) {
         previous.jumps += 1;
         return 'jump';
       }
-      if (isAccuracyDrift(previous.accuracy, point, meters)) {
-        point.latitude = previous.latitude;
-        point.longitude = previous.longitude;
-        previous.time = time;
-        previous.jumps = 0;
-        return null;
+      // A repeatedly confirmed "impossible" jump is the truth: move there.
+      if (!impossible) {
+        const current: Fix = {
+          lat: point.latitude,
+          lng: point.longitude,
+          t: time,
+          acc: point.accuracy,
+          spd: point.speed,
+        };
+        // Resolve the held suspect with this fix
+        if (previous.suspect) {
+          const suspect = previous.suspect;
+          previous.suspect = undefined;
+          if (!isSpike(this.fixOf(previous), suspect, current)) {
+            previous.latitude = suspect.lat;
+            previous.longitude = suspect.lng;
+            previous.accuracy = suspect.acc ?? null;
+            previous.time = suspect.t;
+          }
+        }
+        const verdict = classifyFix(this.fixOf(previous), current);
+        if (verdict.action !== 'accept') {
+          // Fluctuation: keep the marker on the last real position
+          if (verdict.action === 'suspect') previous.suspect = current;
+          point.latitude = previous.latitude;
+          point.longitude = previous.longitude;
+          point.speed = 0;
+          previous.time = time;
+          previous.jumps = 0;
+          return null;
+        }
       }
     }
 

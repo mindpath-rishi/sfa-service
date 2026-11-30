@@ -115,4 +115,32 @@ describe('LiveBroadcastFilter', () => {
       ),
     ).toBeNull();
   });
+
+  it('keeps a user standing still on one spot (jitter is held)', () => {
+    const filter = new LiveBroadcastFilter();
+    filter.check(point(0), 50, now);
+    const wander = point(10, 0.0002); // ~22 m, no speed
+    expect(filter.check(wander, 50, now)).toBeNull();
+    expect(wander.latitude).toBeCloseTo(-15.4, 6);
+    expect(wander.speed).toBe(0);
+  });
+
+  it('does not show a one-off GPS spike', () => {
+    const filter = new LiveBroadcastFilter();
+    filter.check(point(0), 50, now);
+    const spike = point(10, 0.0015); // ~166 m away, no speed
+    filter.check(spike, 50, now);
+    expect(spike.latitude).toBeCloseTo(-15.4, 6);
+    const back = point(20, 0.00002);
+    filter.check(back, 50, now);
+    expect(back.latitude).toBeCloseTo(-15.4, 6);
+  });
+
+  it('moves immediately when the phone reports driving speed', () => {
+    const filter = new LiveBroadcastFilter();
+    filter.check(point(0), 50, now);
+    const drive = point(10, 0.001, { speed: 11 });
+    expect(filter.check(drive, 50, now)).toBeNull();
+    expect(drive.latitude).toBeCloseTo(-15.399, 6);
+  });
 });

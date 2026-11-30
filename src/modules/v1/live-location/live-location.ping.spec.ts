@@ -38,7 +38,12 @@ describe('LiveLocationService – stationary ping & device contact', () => {
   });
 
   it('a ping is broadcast and marks the user online, but is not stored', async () => {
-    await track({ workSessionId: 'WS1', source: 'NATIVE_BACKGROUND', ping: true, location: location() });
+    await track({
+      workSessionId: 'WS1',
+      source: 'NATIVE_BACKGROUND',
+      ping: true,
+      location: location(),
+    });
     await new Promise((r) => setImmediate(r));
 
     expect(pointsAdd).not.toHaveBeenCalled();
@@ -71,7 +76,11 @@ describe('LiveLocationService – stationary ping & device contact', () => {
 
   it('ignores battery / online from old queued points', async () => {
     const old = new Date(Date.now() - 30 * 60_000);
-    await track({ workSessionId: 'WS1', location: location(old), batteryLevel: 10 });
+    await track({
+      workSessionId: 'WS1',
+      location: location(old),
+      batteryLevel: 10,
+    });
     await new Promise((r) => setImmediate(r));
 
     expect(pointsAdd).toHaveBeenCalledTimes(1); // still stored for the route

@@ -123,8 +123,9 @@ export class VanInventoryTopupController {
   })
   async adminApprove(
     @Param('vanInventoryTopupId') vanInventoryTopupId: string,
+    @Body() body: { remarks?: string },
   ) {
-    return this.service.adminApprove(vanInventoryTopupId);
+    return this.service.adminApprove(vanInventoryTopupId, body?.remarks);
   }
 
   /**

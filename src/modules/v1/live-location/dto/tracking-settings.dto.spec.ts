@@ -1,10 +1,15 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { TrackingSettingsDto } from './tracking-settings.dto';
-import { DEFAULT_TRACKING_SETTINGS, MAP_VEHICLE_ICONS } from '../tracking-settings.service';
+import {
+  DEFAULT_TRACKING_SETTINGS,
+  MAP_VEHICLE_ICONS,
+} from '../tracking-settings.service';
 
 const errorsFor = (payload: Record<string, unknown>) =>
-  validateSync(plainToInstance(TrackingSettingsDto, payload)).map((e) => e.property);
+  validateSync(plainToInstance(TrackingSettingsDto, payload)).map(
+    (e) => e.property,
+  );
 
 describe('map vehicle icon setting', () => {
   it('defaults to the van', () => {

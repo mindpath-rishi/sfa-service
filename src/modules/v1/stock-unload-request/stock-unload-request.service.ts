@@ -270,7 +270,7 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
     };
   }
 
-  async approve(unloadRequestId: string) {
+  async approve(unloadRequestId: string, remarks?: string) {
     const request = await this.getPending(unloadRequestId);
     this.assertApprover(request);
     const ctx = RequestContextStore.getStore();
@@ -285,6 +285,9 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
           status: StockUnloadRequestStatus.APPROVED,
           resolvedBy: ctx?.userId,
           resolvedAt: new Date(),
+          ...(remarks?.trim()
+            ? { approvalRemarks: remarks.trim().slice(0, 500) }
+            : {}),
         },
         { session, new: true },
       );

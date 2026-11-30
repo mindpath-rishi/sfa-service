@@ -87,6 +87,9 @@ export class StockUnloadRequest {
 
   @Prop({ type: String })
   rejectionReason?: string;
+
+  @Prop({ type: String })
+  approvalRemarks?: string;
 }
 
 export const StockUnloadRequestSchema =

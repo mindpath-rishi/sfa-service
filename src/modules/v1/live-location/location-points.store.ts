@@ -27,7 +27,13 @@ import {
 } from '@nestjs/common';
 import { Collection, Db } from 'mongodb';
 import { MongoService } from 'src/core/database/mongo/mongo.service';
-import { accuracyLimitFor, isAccuracyDrift } from './location-drift';
+import { accuracyLimitFor } from './location-drift';
+import {
+  classifyFix,
+  FLUCTUATION,
+  isSpike,
+  type Fix,
+} from './location-fluctuation';
 
 export const POINTS_COLLECTION = 'live_location_points';
 const FLUSH_MS = 2000;
@@ -89,26 +95,21 @@ type FilterState = {
   /** Points after the anchor that are not stored (yet) */
   pending: StoredPoint[];
   seenAt: number;
+  /** Far jump held back until the next fix shows if it was a GPS spike */
+  suspect?: StoredPoint;
 };
+
+const asFix = (p: StoredPoint): Fix => ({
+  lat: p.lat,
+  lng: p.lng,
+  t: p.t.getTime(),
+  acc: p.acc,
+  spd: p.spd,
+});
 
 const round = (value: number, digits: number) => {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
-};
-
-const distanceMeters = (
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number,
-) => {
-  const rad = Math.PI / 180;
-  const dLat = (lat2 - lat1) * rad;
-  const dLng = (lng2 - lng1) * rad;
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
-  return 12_742_000 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
 /** Distance (m) of point p from segment a→b, on a local flat projection. */
@@ -176,7 +177,10 @@ export function toStoredPoint(point: RawPoint): StoredPoint | null {
 
 /**
  * Feeds one point (time ordered) into a stream. Returns the points to store
- * now (0 or 1; with a fresh stream the first point is stored immediately).
+ * now (0-3; with a fresh stream the first point is stored immediately).
+ * GPS fluctuations (see location-fluctuation.ts) are never stored: spikes,
+ * impossible jumps and coarse network fixes are dropped, drift / jitter is
+ * held on the last real position.
  */
 function feed(
   state: FilterState | undefined,
@@ -185,17 +189,61 @@ function feed(
   const seenAt = Date.now();
   if (!state)
     return { state: { anchor: point, pending: [], seenAt }, store: [point] };
-  const last = state.pending[state.pending.length - 1] ?? state.anchor;
-  // GPS drift while standing still: hold the last position (and its accuracy)
-  const meters = distanceMeters(last.lat, last.lng, point.lat, point.lng);
-  if (
-    isAccuracyDrift(last.acc, { accuracy: point.acc, speed: point.spd }, meters)
-  ) {
+
+  const store: StoredPoint[] = [];
+  const lastOf = (s: FilterState) =>
+    s.pending[s.pending.length - 1] ?? s.anchor;
+
+  // Resolve a held suspect with this fix
+  if (state.suspect) {
+    const suspect = state.suspect;
+    state.suspect = undefined;
+    if (!isSpike(asFix(lastOf(state)), asFix(suspect), asFix(point))) {
+      const accepted = accept(state, suspect, seenAt);
+      state = accepted.state;
+      store.push(...accepted.store);
+    }
+  }
+
+  const last = lastOf(state);
+  const verdict = classifyFix(asFix(last), asFix(point));
+  if (verdict.action === 'drop') {
+    state.seenAt = seenAt;
+    return { state, store };
+  }
+  if (verdict.action === 'suspect') {
+    state.suspect = point;
+    state.seenAt = seenAt;
+    return { state, store };
+  }
+  if (verdict.action === 'hold') {
+    // Hold the last real position (and its accuracy)
     point.lat = last.lat;
     point.lng = last.lng;
     if (last.acc != null) point.acc = last.acc;
     else delete point.acc;
   }
+  const accepted = accept(state, point, seenAt);
+  return { state: accepted.state, store: [...store, ...accepted.store] };
+}
+
+/** Stores a suspect that was never contradicted by a later fix. */
+function releaseSuspect(state: FilterState, now: number, force: boolean) {
+  const suspect = state.suspect;
+  if (!suspect) return { state, store: [] as StoredPoint[] };
+  if (!force && now - state.seenAt < FLUCTUATION.SUSPECT_TIMEOUT_MS)
+    return { state, store: [] as StoredPoint[] };
+  state.suspect = undefined;
+  return accept(state, suspect, state.seenAt);
+}
+
+/** Simplification + keep-alive for a point that is a real position. */
+function accept(
+  state: FilterState,
+  point: StoredPoint,
+  seenAt: number,
+): { state: FilterState; store: StoredPoint[] } {
+  const last = state.pending[state.pending.length - 1] ?? state.anchor;
   // Duplicate (same place within a second)
   if (
     Math.abs(point.t.getTime() - last.t.getTime()) < 1000 &&
@@ -248,7 +296,11 @@ export function filterBatch(points: RawPoint[]): StoredPoint[] {
     stored.push(...result.store);
   }
   // Always keep the final position of each stream
-  for (const state of states.values()) {
+  for (const [key, current] of states) {
+    const released = releaseSuspect(current, Date.now(), true);
+    stored.push(...released.store);
+    const state = released.state;
+    states.set(key, state);
     const tail = state.pending[state.pending.length - 1];
     if (tail) stored.push(tail);
   }
@@ -370,7 +422,11 @@ export class LocationPointsStore implements OnModuleInit, OnModuleDestroy {
   /** Stores the newest pending point of streams that went quiet (route tail / day end). */
   private flushTails(force = false) {
     const now = Date.now();
-    for (const [key, state] of this.states) {
+    for (const [key, current] of this.states) {
+      const released = releaseSuspect(current, now, force);
+      if (released.store.length) this.enqueue(released.store);
+      const state = released.state;
+      this.states.set(key, state);
       const tail = state.pending[state.pending.length - 1];
       if (tail && (force || now - state.seenAt >= TAIL_FLUSH_MS)) {
         this.enqueue([tail]);
@@ -378,6 +434,7 @@ export class LocationPointsStore implements OnModuleInit, OnModuleDestroy {
           anchor: tail,
           pending: [],
           seenAt: state.seenAt,
+          suspect: state.suspect,
         });
       }
       if (now - state.seenAt > STATE_TTL_MS) this.states.delete(key);

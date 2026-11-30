@@ -23,6 +23,7 @@ import {
 import { RequestContextStore } from 'src/core/context/request-context';
 import { MongoService } from 'src/core/database/mongo/mongo.service';
 import { setFilterParams } from './location-points.store';
+import { setFluctuationParams } from './location-fluctuation';
 
 export type AccuracyMode = 'HIGH' | 'BALANCED' | 'LOW';
 
@@ -50,11 +51,42 @@ export type ServerTrackingSettings = {
   roadSnapEnabled: boolean;
   stopMinMinutes: number;
   stopRadiusM: number;
+  /* ---- GPS fluctuation filter (see location-fluctuation.ts) ---- */
+  /** Drop spikes / network jumps and hold jitter before storing & on the timeline */
+  fluctuationFilterEnabled: boolean;
+  /** Faster than this between two fixes is an impossible jump */
+  fluctuationMaxSpeedKmh: number;
+  /** …but only when the jump is at least this long */
+  fluctuationImpossibleMinM: number;
+  /** Device-reported speed at or above this means really moving (trusted) */
+  fluctuationMovingSpeedKmh: number;
+  /** Wander smaller than this (or both accuracy circles) is standing-still jitter */
+  fluctuationJitterRadiusM: number;
+  /** Fixes this inaccurate (or worse) can be dropped as Wi-Fi / cell jumps */
+  fluctuationCoarseAccuracyM: number;
+  /** A jump at least this far with no speed waits for the next fix (spike check) */
+  fluctuationSpikeMinM: number;
+  /** A held spike suspect with no following fix is accepted after this */
+  fluctuationSuspectTimeoutSec: number;
+  /** A stop survives this many fixes outside its radius that come back */
+  stopExcursionMaxPoints: number;
+  /** …within this many minutes */
+  stopExcursionMaxMinutes: number;
+  /** Stops at the same place split by a gap up to this long are merged */
+  stopMergeGapMinutes: number;
+  /** Travel legs shorter than this with < 1 min movement are hidden */
+  fluctuationLegMinM: number;
   /** Vehicle drawn on the portal map (display only) */
   mapVehicleIcon: MapVehicleIcon;
 };
 
-export const MAP_VEHICLE_ICONS = ['van', 'car', 'truck', 'bike', 'arrow'] as const;
+export const MAP_VEHICLE_ICONS = [
+  'van',
+  'car',
+  'truck',
+  'bike',
+  'arrow',
+] as const;
 export type MapVehicleIcon = (typeof MAP_VEHICLE_ICONS)[number];
 
 export type TrackingSettings = DeviceTrackingSettings & ServerTrackingSettings;
@@ -83,6 +115,18 @@ export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   roadSnapEnabled: true,
   stopMinMinutes: 5,
   stopRadiusM: 75,
+  fluctuationFilterEnabled: true,
+  fluctuationMaxSpeedKmh: 160,
+  fluctuationImpossibleMinM: 300,
+  fluctuationMovingSpeedKmh: 5,
+  fluctuationJitterRadiusM: 25,
+  fluctuationCoarseAccuracyM: 50,
+  fluctuationSpikeMinM: 50,
+  fluctuationSuspectTimeoutSec: 120,
+  stopExcursionMaxPoints: 3,
+  stopExcursionMaxMinutes: 3,
+  stopMergeGapMinutes: 5,
+  fluctuationLegMinM: 150,
   mapVehicleIcon: 'van',
 };
 
@@ -217,6 +261,17 @@ export class TrackingSettingsService implements OnModuleInit, OnModuleDestroy {
       keepAliveMs: this.settings.storageKeepAliveSec * 1000,
       maxAccuracyMeters: this.settings.maxAccuracyM,
     });
+    const s = this.settings;
+    setFluctuationParams({
+      ENABLED: s.fluctuationFilterEnabled,
+      MAX_SPEED_MPS: s.fluctuationMaxSpeedKmh / 3.6,
+      IMPOSSIBLE_MIN_METERS: s.fluctuationImpossibleMinM,
+      MOVING_SPEED_MPS: s.fluctuationMovingSpeedKmh / 3.6,
+      JITTER_MIN_RADIUS_M: s.fluctuationJitterRadiusM,
+      COARSE_MIN_ACCURACY_M: s.fluctuationCoarseAccuracyM,
+      SPIKE_MIN_METERS: s.fluctuationSpikeMinM,
+      SUSPECT_TIMEOUT_MS: s.fluctuationSuspectTimeoutSec * 1000,
+    });
   }
 
   /** Current global settings (in memory, no DB read). */
@@ -234,6 +289,17 @@ export class TrackingSettingsService implements OnModuleInit, OnModuleDestroy {
       ...device,
       ...(override?.settings ?? {}),
       overridden: Boolean(override),
+      /** Same GPS fluctuation filter as the server, applied on the phone */
+      fluctuation: {
+        enabled: this.settings.fluctuationFilterEnabled,
+        maxSpeedKmh: this.settings.fluctuationMaxSpeedKmh,
+        impossibleMinM: this.settings.fluctuationImpossibleMinM,
+        movingSpeedKmh: this.settings.fluctuationMovingSpeedKmh,
+        jitterRadiusM: this.settings.fluctuationJitterRadiusM,
+        coarseAccuracyM: this.settings.fluctuationCoarseAccuracyM,
+        spikeMinM: this.settings.fluctuationSpikeMinM,
+        suspectTimeoutSec: this.settings.fluctuationSuspectTimeoutSec,
+      },
       /** Changes whenever the admin saves; the app restarts tracking on change. */
       version: this.updatedAt ? this.updatedAt.toISOString() : 'default',
     };
