@@ -23,7 +23,7 @@ export class RouteCustomerMapping {
   @Prop({
     required: true,
     index: true,
-    ref: 'route_master',
+    ref: 'Route',
     type: String,
   })
   routeId!: string;
@@ -31,7 +31,7 @@ export class RouteCustomerMapping {
   @Prop({
     required: true,
     index: true,
-    ref: 'customer_master',
+    ref: 'Customer',
     type: String,
   })
   customerId!: string;
@@ -86,3 +86,5 @@ RouteCustomerMappingSchema.index(
     name: 'unique_active_route_per_customer',
   },
 );
+
+RouteCustomerMappingSchema.index({ routeId: 1, status: 1 });

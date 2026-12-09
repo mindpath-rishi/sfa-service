@@ -1,3 +1,5 @@
+import { assertNotOnActiveDay } from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -28,6 +30,14 @@ export class StockCountItemService extends MongoRepository<StockCountItem> {
   async create(payload: CreateStockCountItemDto) {
     try {
       return await this.withTransaction(async (session) => {
+        // Day-started lock: no manual count lines for a van on its day.
+        await assertNotOnActiveDay(
+          this.model.db,
+          { vanIds: [(payload as any).vanId] },
+          `add a stock count line for van ${(payload as any).vanId}`,
+          session,
+        );
+
         const filter: FilterQuery<StockCountItem> = {};
 
         const existing = await this.findOne(filter, {
@@ -83,7 +93,7 @@ export class StockCountItemService extends MongoRepository<StockCountItem> {
     // if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ stockCountId: regex }];
     }
 
@@ -117,6 +127,19 @@ export class StockCountItemService extends MongoRepository<StockCountItem> {
   async update(stockCountId: string, dto: UpdateStockCountItemDto) {
     try {
       return await this.withTransaction(async (session) => {
+        const current = await this.findOne(
+          { stockCountId },
+          { session, lean: true },
+        );
+        if (current) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            { vanIds: [(current as any).vanId] },
+            `edit stock count lines ${stockCountId}`,
+            session,
+          );
+        }
+
         const doc = await this.updateOne({ stockCountId }, dto, {
           session,
           new: true,
@@ -137,8 +160,13 @@ export class StockCountItemService extends MongoRepository<StockCountItem> {
 
   async delete(stockCountId: string) {
     const existing = await this.findOne({ stockCountId });
-
     if (!existing) throw new NotFoundException(STOCK_COUNT_ITEM.NOT_FOUND);
+
+    await assertNotOnActiveDay(
+      this.model.db,
+      { vanIds: [(existing as any).vanId] },
+      `delete stock count lines ${stockCountId}`,
+    );
 
     await this.softDelete({ stockCountId });
 

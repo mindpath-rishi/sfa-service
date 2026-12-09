@@ -1,3 +1,8 @@
+import {
+  assertNotOnActiveDay,
+  changedFields,
+} from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Employee Service
  * ----------------
@@ -719,7 +724,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     }
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
 
       filter.$or = [
         { employeeId: regex },
@@ -1121,7 +1126,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     }
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
 
       filter.$or = [
         { employeeId: regex },
@@ -1226,6 +1231,32 @@ export class EmployeeService extends MongoRepository<Employee> {
     }
     // positionId lives on the position, not the employee record
     const { positionId: requestedPositionId, ...employeeDto } = dto;
+
+    // Day-started lock: no position / status change while the day is running.
+    const lockedChanges = changedFields(employeeDto as any, existing as any, [
+      'status',
+    ]);
+    if (requestedPositionId !== undefined) {
+      const currentPosition = await this.model.db
+        .collection('position_master')
+        .findOne(
+          { employeeId, isDeleted: { $ne: true } },
+          { projection: { positionId: 1 } },
+        );
+      if (
+        (requestedPositionId?.trim() || null) !==
+        (currentPosition?.positionId ?? null)
+      ) {
+        lockedChanges.push('positionId');
+      }
+    }
+    if (lockedChanges.length) {
+      await assertNotOnActiveDay(
+        this.model.db,
+        { employeeIds: [employeeId] },
+        `change ${lockedChanges.join(', ')} of employee ${employeeId}`,
+      );
+    }
     const employeeType = existing.employeeType ?? EmployeeType.STAFF;
     if (employeeDto.employeeType && employeeDto.employeeType !== employeeType) {
       throw new BadRequestException(
@@ -1306,6 +1337,12 @@ export class EmployeeService extends MongoRepository<Employee> {
         throw new NotFoundException(EMPLOYEE.NOT_FOUND);
       }
 
+      await assertNotOnActiveDay(
+        this.model.db,
+        { employeeIds: [employeeId] },
+        `deactivate employee ${employeeId}`,
+        session,
+      );
       await this.softDelete({ employeeId }, { session });
       if (
         (existing.employeeType ?? EmployeeType.STAFF) === EmployeeType.STAFF

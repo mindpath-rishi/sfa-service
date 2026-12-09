@@ -35,25 +35,25 @@ export type SaleLineScheme = {
 export class SaleItem {
   /* ================= REFERENCES ================= */
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Sale', type: String, required: true, index: true })
   saleId!: string;
 
   @Prop({ type: String, required: true, index: true })
   compCode!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Product', type: String, required: true, index: true })
   productId!: string;
 
   @Prop({ type: String, required: true })
   productName!: string;
 
-  @Prop({ type: String, required: true })
+  @Prop({ ref: 'ProductCategory', type: String, required: true })
   categoryId!: string;
 
-  @Prop({ type: String, required: true })
+  @Prop({ ref: 'ProductCategory', type: String, required: true })
   parentCategoryId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'CustomerCategory', type: String, required: true, index: true })
   customerCategoryId!: string;
 
   @Prop({ type: String, enum: ['Y', 'N'], default: 'N' })
@@ -154,7 +154,7 @@ export class SaleItem {
   @Prop({ type: String, enum: ['CASE', 'PIECE'] })
   schemeFreeUnit?: 'CASE' | 'PIECE';
 
-  @Prop({ type: String })
+  @Prop({ ref: 'Product', type: String })
   schemeFreeProductId?: string;
 
   @Prop({ type: String, trim: true })

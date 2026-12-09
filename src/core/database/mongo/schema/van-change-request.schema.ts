@@ -11,22 +11,22 @@ export class VanChangeRequest {
   @Prop({ required: true, unique: true, index: true, type: String })
   vanChangeRequestId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'WorkSession', required: true, index: true, type: String })
   workSessionId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   userId!: string;
 
   @Prop({ type: String })
   userName?: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Van', required: true, type: String })
   currentVanId!: string;
 
   @Prop({ type: String })
   currentVanName?: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Van', required: true, index: true, type: String })
   requestedVanId!: string;
 
   @Prop({ type: String })

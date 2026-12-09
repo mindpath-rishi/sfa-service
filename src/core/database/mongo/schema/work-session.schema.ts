@@ -49,7 +49,7 @@ export class WorkSession {
   workSessionId!: string;
 
   // User who started the session
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Employee', required: true, type: String })
   userId!: string;
 
   // User name (for quick reference)
@@ -57,7 +57,7 @@ export class WorkSession {
   userName!: string;
 
   // User who started the session
-  @Prop({ type: String })
+  @Prop({ ref: 'Van', type: String })
   vanId!: string;
 
   // User name (for quick reference)
@@ -65,7 +65,7 @@ export class WorkSession {
   vanName!: string;
 
   // Driver assignment captured at day start for historical reporting
-  @Prop({ type: String })
+  @Prop({ ref: 'Employee', type: String })
   driverEmployeeId?: string;
 
   @Prop({ type: String })
@@ -83,7 +83,7 @@ export class WorkSession {
   @Prop({ type: Date })
   dayEndTime!: Date;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'Media', type: String })
   dayStartImageMediaId?: string;
 
   @Prop({ type: String })
@@ -110,6 +110,13 @@ export class WorkSession {
   /** Set by an admin to let the user continue the day on another device. */
   @Prop({ type: Boolean, default: false })
   deviceLockReleased?: boolean;
+
+  /** Ended by the nightly auto-close job, not by the user */
+  @Prop({ type: Boolean, default: false, index: true })
+  autoClosed?: boolean;
+
+  @Prop({ type: String })
+  autoCloseReason?: string;
 }
 
 export const WorkSessionSchema = SchemaFactory.createForClass(WorkSession);
@@ -123,3 +130,8 @@ WorkSessionSchema.index({ userId: 1, isActive: 1 });
 
 // Fast queries for reports
 WorkSessionSchema.index({ userId: 1, dayStartTime: -1 });
+
+// Active-day lock lookups (status ACTIVE / PAUSED) by salesman, van, driver
+WorkSessionSchema.index({ userId: 1, status: 1 });
+WorkSessionSchema.index({ vanId: 1, status: 1 });
+WorkSessionSchema.index({ driverEmployeeId: 1, status: 1 });

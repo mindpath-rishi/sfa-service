@@ -1,3 +1,5 @@
+import { assertNotOnActiveDay } from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -30,6 +32,14 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
     try {
       return await this.withTransaction(async (session) => {
         const { vanId, productId } = payload;
+
+        // Day-started lock: no manual stock edits on a van out on its day.
+        await assertNotOnActiveDay(
+          this.model.db,
+          { vanIds: [vanId] },
+          `add stock to van ${vanId}`,
+          session,
+        );
 
         const filter: FilterQuery<VanInventory> = {
           vanId,
@@ -94,7 +104,7 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ inventoryId: regex }];
     }
 
@@ -163,9 +173,14 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
             {
               $match: {
                 $or: [
-                  { 'product.name': new RegExp(searchText, 'i') },
-                  { 'product.productSysCode': new RegExp(searchText, 'i') },
-                  { productId: new RegExp(searchText, 'i') },
+                  { 'product.name': new RegExp(escapeRegex(searchText), 'i') },
+                  {
+                    'product.productSysCode': new RegExp(
+                      escapeRegex(searchText),
+                      'i',
+                    ),
+                  },
+                  { productId: new RegExp(escapeRegex(searchText), 'i') },
                 ],
               },
             },
@@ -284,6 +299,19 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
   async update(inventoryId: string, dto: UpdateVanInventoryDto) {
     try {
       return await this.withTransaction(async (session) => {
+        const current = await this.findOne(
+          { inventoryId },
+          { session, lean: true },
+        );
+        if (current) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            { vanIds: [current.vanId, (dto as any).vanId] },
+            `edit stock ${inventoryId} of van ${current.vanId}`,
+            session,
+          );
+        }
+
         const doc = await this.updateOne({ inventoryId }, dto, {
           session,
           new: true,
@@ -304,8 +332,13 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
 
   async delete(inventoryId: string) {
     const existing = await this.findOne({ inventoryId });
-
     if (!existing) throw new NotFoundException(VAN_INVENTORY.NOT_FOUND);
+
+    await assertNotOnActiveDay(
+      this.model.db,
+      { vanIds: [existing.vanId] },
+      `delete stock ${inventoryId} of van ${existing.vanId}`,
+    );
 
     await this.softDelete({ inventoryId });
 

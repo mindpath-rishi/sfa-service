@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Product Service
  * ----------------
@@ -680,9 +681,9 @@ export class ProductService extends MongoRepository<Product> {
       : [];
     const searchFilter = query.searchText
       ? [
-          { name: new RegExp(query.searchText, 'i') },
-          { productId: new RegExp(query.searchText, 'i') },
-          { productSysCode: new RegExp(query.searchText, 'i') },
+          { name: new RegExp(escapeRegex(query.searchText), 'i') },
+          { productId: new RegExp(escapeRegex(query.searchText), 'i') },
+          { productSysCode: new RegExp(escapeRegex(query.searchText), 'i') },
         ]
       : [];
     if (categoryFilter.length && searchFilter.length) {
@@ -2032,7 +2033,6 @@ export class ProductService extends MongoRepository<Product> {
       ...values
     } = payload;
     const existing = await this.findOne({ productId });
-
     if (!existing) {
       throw new NotFoundException(PRODUCT.NOT_FOUND);
     }

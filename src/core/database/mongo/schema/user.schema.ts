@@ -106,7 +106,7 @@ UserSchema.index(
   { email: 1, agent: 1 },
   {
     unique: true,
+    // (MongoDB rejects sparse together with partialFilterExpression)
     partialFilterExpression: { email: { $exists: true } },
-    sparse: true,
   },
 );

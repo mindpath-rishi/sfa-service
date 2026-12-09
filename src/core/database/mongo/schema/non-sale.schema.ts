@@ -31,19 +31,19 @@ export class NonSale {
    * ====================================================== */
 
   // 🔗 Link with ShopVisit (single source of truth)
-  @Prop({ required: true, ref: 'shop_visits', type: String })
+  @Prop({ required: true, ref: 'ShopVisit', type: String })
   visitId!: string;
 
   // Outlet / Customer
-  @Prop({ required: true, ref: 'customer_master', index: true, type: String })
+  @Prop({ required: true, ref: 'Customer', index: true, type: String })
   outletId!: string;
 
   // Salesman / User
-  @Prop({ required: true, ref: 'user_master', index: true, type: String })
+  @Prop({ required: true, ref: 'Employee', index: true, type: String })
   employeeId!: string;
 
   // Salesman / User
-  @Prop({ required: true, ref: 'user_master', index: true, type: String })
+  @Prop({ required: true, ref: 'Van', index: true, type: String })
   vanId!: string;
 
   /* ======================================================

@@ -10,6 +10,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Max,
   Min,
@@ -37,6 +38,31 @@ export class ExpenseQueryDto extends PaginationDto {
   @IsEnum(ExpenseStatus)
   status?: ExpenseStatus;
 
+  @ApiPropertyOptional({ enum: ExpenseOption, enumName: 'ExpenseOption' })
+  @IsOptional()
+  @IsEnum(ExpenseOption)
+  expenseOption?: ExpenseOption;
+
+  @ApiPropertyOptional({ description: 'Per Day Value label (e.g. Metro)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  expenseTag?: string;
+
+  @ApiPropertyOptional({ description: 'Minimum total amount' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  minAmount?: number;
+
+  @ApiPropertyOptional({ description: 'Maximum total amount' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  maxAmount?: number;
+
   @ApiPropertyOptional({ description: 'Requested date from (YYYY-MM-DD)' })
   @IsOptional()
   @IsDateString()
@@ -46,6 +72,42 @@ export class ExpenseQueryDto extends PaginationDto {
   @IsOptional()
   @IsDateString()
   toDate?: string;
+}
+
+/** One expense cycle = Monday → Saturday, identified by its Monday */
+const CYCLE_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const CYCLE_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export class ExpenseCycleDto {
+  @ApiPropertyOptional({
+    description:
+      'Monday of the cycle (YYYY-MM-DD), from GET /expense/cycles. Defaults to the current week.',
+    example: '2026-12-07',
+  })
+  @IsOptional()
+  @Matches(CYCLE_DATE, { message: 'weekStart must be YYYY-MM-DD' })
+  weekStart?: string;
+}
+
+export class ExpenseCycleQueryDto {
+  @ApiPropertyOptional({
+    description: 'Month (YYYY-MM). Defaults to the current month.',
+    example: '2026-12',
+  })
+  @IsOptional()
+  @Matches(CYCLE_MONTH, { message: 'month must be YYYY-MM' })
+  month?: string;
+}
+
+export class ExpenseDecisionDto {
+  @ApiPropertyOptional({
+    type: String,
+    description: 'Required when rejecting',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  remarks?: string;
 }
 
 export class UpdateExpenseStatusDto {

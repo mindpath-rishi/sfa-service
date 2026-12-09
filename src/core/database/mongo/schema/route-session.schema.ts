@@ -18,16 +18,16 @@ export class RouteSession {
   @Prop({ required: true, unique: true, type: String, index: true })
   routeSessionId!: string;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'WorkSession', required: true, type: String, index: true })
   workSessionId!: string;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'Employee', required: true, type: String, index: true })
   userId!: string;
 
   @Prop({ type: String })
   userName?: string;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'Van', required: true, type: String, index: true })
   vanId!: string;
 
   @Prop({ type: String })
@@ -37,13 +37,13 @@ export class RouteSession {
    * ROUTE DETAILS
    * ====================================================== */
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'Route', required: true, type: String, index: true })
   routeId!: string;
 
   @Prop({ type: String })
   routeName?: string;
 
-  @Prop({ type: String, index: true })
+  @Prop({ ref: 'CustomerCategory', type: String, index: true })
   customerCategoryId?: string;
 
   /* ======================================================
@@ -117,3 +117,8 @@ export const RouteSessionSchema = SchemaFactory.createForClass(RouteSession);
 //   routeId: 1,
 //   sessionDate: -1,
 // });
+
+// Active-day lock: is this route in use right now?
+RouteSessionSchema.index({ routeId: 1, isActive: 1 });
+// Active-day lock: has the user on this van selected one of these routes?
+RouteSessionSchema.index({ vanId: 1, routeId: 1, isActive: 1 });

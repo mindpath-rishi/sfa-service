@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -197,7 +198,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ workSessionId: regex }];
     }
 
@@ -205,6 +206,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: query.cursor,
       lean: true,
     });
 
@@ -290,7 +292,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
        */
       {
         $lookup: {
-          from: 'routes_sessions',
+          from: 'route_sessions',
           localField: 'workSessionId',
           foreignField: 'workSessionId',
           as: 'selectedRoute',
@@ -602,183 +604,12 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
           throw new NotFoundException(WORK_SESSION.NOT_FOUND);
         }
 
-        const { workSessionId } = workSession;
-        const vanId: any = workSession?.vanId;
-
-        /* ======================================================
-         * 2. COMPLETE WORK SESSION
-         * ====================================================== */
-        workSession.dayEndTime = new Date();
-        const dayEndLocation = this.normalizeLocation(payload.dayEndLocation);
-        workSession.dayEndLocation = dayEndLocation;
-        workSession.status = WorkSessionStatus.COMPLETED;
-
-        await workSession.save({ session });
-
-        /* ======================================================
-         * 3. COMPLETE ACTIVITY + ROUTE
-         * ====================================================== */
-        await this.activityService.updateMany(
-          { workSessionId, status: ActivityStatus.ACTIVE },
-          { endTime: new Date(), status: ActivityStatus.COMPLETED },
-          { session },
+        const unloadRequest = await this.endDay(
+          workSession,
+          payload,
+          session,
+          ctx?.userId as string,
         );
-
-        await this.routeSessionService.updateMany(
-          { workSessionId, status: RouteSessionStatus.ACTIVE },
-          { endTime: new Date(), status: RouteSessionStatus.COMPLETED },
-          { session },
-        );
-
-        /* ======================================================
-         * 4. GET DAY END SUMMARY
-         * ====================================================== */
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        const summaryRes = await this.vanDailyStockService.getDayEndSummary(
-          vanId,
-          workSessionId,
-        );
-
-        const summary: any = summaryRes?.data?.summary;
-        const products = summaryRes?.data?.products || [];
-
-        let unloadRequest;
-
-        if (summary && products.length) {
-          /* ======================================================
-           * 5. CHECK EXISTING STOCK COUNT
-           * ====================================================== */
-          const existing = await this.stockCountService.findOne(
-            {
-              $or: [{ workSessionId }, { vanId, date: today }],
-            },
-            {
-              session,
-              // Unique indexes still include soft-deleted records. Excluding
-              // them here causes the subsequent insert to fail with E11000.
-              includeDeleted: true,
-            },
-          );
-
-          if (!existing) {
-            /* ======================================================
-             * 6. CREATE STOCK COUNT (HEADER)
-             * ====================================================== */
-            const stockCount = await this.stockCountService.save(
-              {
-                carryForwardStock: payload?.carryForwardStock || false,
-                stockCountId: IdGenerator.generate('STOC', 8),
-                workSessionId,
-                vanId,
-                employeeId: ctx?.userId,
-                date: today,
-
-                /* ===== SYSTEM (FROM NEW SUMMARY STRUCTURE) ===== */
-                systemQty: summary?.closing?.qty || 0,
-                systemCase: summary?.closing?.cases || 0,
-                systemPiece: summary?.closing?.pieces || 0,
-                systemWeight: summary?.closing?.weight || 0,
-                systemValue: summary?.closing?.value || 0,
-
-                /* INIT */
-                countedQty: 0,
-                varianceQty: 0,
-
-                status: StockCountStatus.DRAFT,
-              },
-              { session },
-            );
-
-            /* ======================================================
-             * 7. CREATE STOCK COUNT ITEMS
-             * ====================================================== */
-            const productsById = new Map<string, any>();
-            for (const product of products) {
-              const productId = String(product?.productId ?? '');
-              if (!productId) continue;
-
-              const current = productsById.get(productId);
-              if (!current) {
-                productsById.set(productId, { ...product });
-                continue;
-              }
-
-              current.closingQty =
-                (current.closingQty || 0) + (product.closingQty || 0);
-              current.closingCases =
-                (current.closingCases || 0) + (product.closingCases || 0);
-              current.closingPieces =
-                (current.closingPieces || 0) + (product.closingPieces || 0);
-              current.closingValue =
-                (current.closingValue || 0) + (product.closingValue || 0);
-            }
-
-            const items = Array.from(productsById.values()).map((p) => {
-              const closingQty = p.closingQty || 0;
-              const closingValue = p.closingValue || 0;
-
-              return {
-                stockCountId: stockCount.stockCountId,
-                productId: p.productId,
-                productName: p.productName,
-                vanId,
-
-                /* ===== SYSTEM ===== */
-                systemQty: closingQty,
-                systemCases: p.closingCases || 0,
-                systemPieces: p.closingPieces || 0,
-
-                /* INIT COUNTED */
-                countedQty: 0,
-                countedCases: 0,
-                countedPieces: 0,
-
-                /* INIT VARIANCE */
-                varianceQty: 0,
-
-                /* PRICE */
-                piecePrice: closingQty > 0 ? closingValue / closingQty : 0,
-
-                systemValue: closingValue,
-                countedValue: 0,
-                varianceValue: 0,
-
-                unitQtyInCase: p.unitQtyInCase,
-              };
-            });
-
-            await this.stockCountItemService.bulkCreate(items, { session });
-          }
-        }
-
-        const carryForward = payload?.carryForwardStock === true;
-
-        if (!carryForward) {
-          unloadRequest = await this.stockUnloadRequestService.createFromDayEnd(
-            {
-              workSessionId,
-              vanId,
-              employeeId: ctx?.userId as string,
-              warehouseId: payload?.warehouseId,
-              totalQuantity: summary?.closing?.qty || 0,
-              totalCases: summary?.closing?.cases || 0,
-              totalPieces: summary?.closing?.pieces || 0,
-              totalValue: summary?.closing?.value || 0,
-              items: products.map((product: any) => ({
-                productId: String(product?.productId || ''),
-                productName: product?.productName,
-                quantity: product?.closingQty || 0,
-                cases: product?.closingCases || 0,
-                pieces: product?.closingPieces || 0,
-                value: product?.closingValue || 0,
-                unitQtyInCase: product?.unitQtyInCase || 0,
-              })),
-            },
-            session,
-          );
-        }
 
         /* ======================================================
          * RESPONSE
@@ -800,6 +631,255 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     } catch (error) {
       this.handleDuplicateError(error);
     }
+  }
+
+  /**
+   * Nightly auto-close: ends every day the user forgot to end. Each day is
+   * closed like a normal day end with the stock carried forward (no unload
+   * request), and marked autoClosed. One failure does not stop the rest.
+   */
+  async autoCloseOpenDays(at: Date = new Date()) {
+    const open = await this.find(
+      {
+        status: { $in: [WorkSessionStatus.ACTIVE, WorkSessionStatus.PAUSED] },
+        dayStartTime: { $lte: at },
+      },
+      { lean: true },
+    );
+
+    const closed: string[] = [];
+    const failed: { workSessionId: string; error: string }[] = [];
+    for (const item of open as WorkSession[]) {
+      try {
+        await this.withTransaction(async (session) => {
+          const workSession = await this.findOne(
+            {
+              workSessionId: item.workSessionId,
+              status: {
+                $in: [WorkSessionStatus.ACTIVE, WorkSessionStatus.PAUSED],
+              },
+            },
+            { session },
+          );
+          if (!workSession) return; // ended meanwhile
+          await this.endDay(
+            workSession,
+            { carryForwardStock: true },
+            session,
+            workSession.userId,
+            { at, reason: 'Day not ended by user; auto-closed at day end' },
+          );
+        });
+        closed.push(item.workSessionId);
+      } catch (error) {
+        failed.push({
+          workSessionId: item.workSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return {
+      statusCode: HttpStatus.OK,
+      message: WORK_SESSION.AUTO_CLOSED,
+      data: { total: open.length, closed, failed },
+    };
+  }
+
+  /**
+   * Ends a day: closes the session, its activity and route, prepares the
+   * stock count, and either raises an unload request or carries the stock
+   * forward. Returns the unload request when one was created.
+   */
+  private async endDay(
+    workSession: any,
+    payload: any,
+    session: any,
+    employeeId: string,
+    auto?: { at: Date; reason: string },
+  ) {
+    const { workSessionId } = workSession;
+    const vanId: any = workSession?.vanId;
+
+    /* ======================================================
+     * 2. COMPLETE WORK SESSION
+     * ====================================================== */
+    const endedAt = auto?.at ?? new Date();
+    workSession.dayEndTime = endedAt;
+    const dayEndLocation = this.normalizeLocation(payload.dayEndLocation);
+    workSession.dayEndLocation = dayEndLocation;
+    workSession.status = WorkSessionStatus.COMPLETED;
+    if (auto) {
+      workSession.autoClosed = true;
+      workSession.autoCloseReason = auto.reason;
+    }
+
+    await workSession.save({ session });
+
+    /* ======================================================
+     * 3. COMPLETE ACTIVITY + ROUTE
+     * ====================================================== */
+    await this.activityService.updateMany(
+      { workSessionId, status: ActivityStatus.ACTIVE },
+      { endTime: endedAt, status: ActivityStatus.COMPLETED },
+      { session },
+    );
+
+    await this.routeSessionService.updateMany(
+      { workSessionId, status: RouteSessionStatus.ACTIVE },
+      { endTime: endedAt, status: RouteSessionStatus.COMPLETED },
+      { session },
+    );
+
+    /* ======================================================
+     * 4. GET DAY END SUMMARY
+     * ====================================================== */
+    const today = new Date(endedAt);
+    today.setHours(0, 0, 0, 0);
+
+    const summaryRes = await this.vanDailyStockService.getDayEndSummary(
+      vanId,
+      workSessionId,
+    );
+
+    const summary: any = summaryRes?.data?.summary;
+    const products = summaryRes?.data?.products || [];
+
+    if (summary && products.length) {
+      /* ======================================================
+       * 5. CHECK EXISTING STOCK COUNT
+       * ====================================================== */
+      const existing = await this.stockCountService.findOne(
+        {
+          $or: [{ workSessionId }, { vanId, date: today }],
+        },
+        {
+          session,
+          // Unique indexes still include soft-deleted records. Excluding
+          // them here causes the subsequent insert to fail with E11000.
+          includeDeleted: true,
+        },
+      );
+
+      if (!existing) {
+        /* ======================================================
+         * 6. CREATE STOCK COUNT (HEADER)
+         * ====================================================== */
+        const stockCount = await this.stockCountService.save(
+          {
+            carryForwardStock: payload?.carryForwardStock || false,
+            stockCountId: IdGenerator.generate('STOC', 8),
+            workSessionId,
+            vanId,
+            employeeId,
+            date: today,
+
+            /* ===== SYSTEM (FROM NEW SUMMARY STRUCTURE) ===== */
+            systemQty: summary?.closing?.qty || 0,
+            systemCase: summary?.closing?.cases || 0,
+            systemPiece: summary?.closing?.pieces || 0,
+            systemWeight: summary?.closing?.weight || 0,
+            systemValue: summary?.closing?.value || 0,
+
+            /* INIT */
+            countedQty: 0,
+            varianceQty: 0,
+
+            status: StockCountStatus.DRAFT,
+          },
+          { session },
+        );
+
+        /* ======================================================
+         * 7. CREATE STOCK COUNT ITEMS
+         * ====================================================== */
+        const productsById = new Map<string, any>();
+        for (const product of products) {
+          const productId = String(product?.productId ?? '');
+          if (!productId) continue;
+
+          const current = productsById.get(productId);
+          if (!current) {
+            productsById.set(productId, { ...product });
+            continue;
+          }
+
+          current.closingQty =
+            (current.closingQty || 0) + (product.closingQty || 0);
+          current.closingCases =
+            (current.closingCases || 0) + (product.closingCases || 0);
+          current.closingPieces =
+            (current.closingPieces || 0) + (product.closingPieces || 0);
+          current.closingValue =
+            (current.closingValue || 0) + (product.closingValue || 0);
+        }
+
+        const items = Array.from(productsById.values()).map((p) => {
+          const closingQty = p.closingQty || 0;
+          const closingValue = p.closingValue || 0;
+
+          return {
+            stockCountId: stockCount.stockCountId,
+            productId: p.productId,
+            productName: p.productName,
+            vanId,
+
+            /* ===== SYSTEM ===== */
+            systemQty: closingQty,
+            systemCases: p.closingCases || 0,
+            systemPieces: p.closingPieces || 0,
+
+            /* INIT COUNTED */
+            countedQty: 0,
+            countedCases: 0,
+            countedPieces: 0,
+
+            /* INIT VARIANCE */
+            varianceQty: 0,
+
+            /* PRICE */
+            piecePrice: closingQty > 0 ? closingValue / closingQty : 0,
+
+            systemValue: closingValue,
+            countedValue: 0,
+            varianceValue: 0,
+
+            unitQtyInCase: p.unitQtyInCase,
+          };
+        });
+
+        await this.stockCountItemService.bulkCreate(items, { session });
+      }
+    }
+
+    const carryForward = payload?.carryForwardStock === true;
+
+    if (!carryForward) {
+      return await this.stockUnloadRequestService.createFromDayEnd(
+        {
+          workSessionId,
+          vanId,
+          employeeId,
+          warehouseId: payload?.warehouseId,
+          totalQuantity: summary?.closing?.qty || 0,
+          totalCases: summary?.closing?.cases || 0,
+          totalPieces: summary?.closing?.pieces || 0,
+          totalValue: summary?.closing?.value || 0,
+          items: products.map((product: any) => ({
+            productId: String(product?.productId || ''),
+            productName: product?.productName,
+            quantity: product?.closingQty || 0,
+            cases: product?.closingCases || 0,
+            pieces: product?.closingPieces || 0,
+            value: product?.closingValue || 0,
+            unitQtyInCase: product?.unitQtyInCase || 0,
+          })),
+        },
+        session,
+      );
+    }
+
+    return undefined;
   }
 
   // async todayActivity() {

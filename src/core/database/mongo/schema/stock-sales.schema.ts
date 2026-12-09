@@ -34,13 +34,13 @@ export class StockSales {
   @Prop({ required: true, unique: true, type: String })
   stockSalesNumber!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'StockCount', required: true, type: String })
   physicalCountId!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Van', required: true, type: String })
   vanId!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Employee', required: true, type: String })
   employeeId!: string;
 
   @Prop({ type: Number, default: 0 })

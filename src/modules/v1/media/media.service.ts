@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Media Service
  * -------------
@@ -206,7 +207,7 @@ export class MediaService extends MongoRepository<Media> {
     };
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [
         { mediaId: regex },
         { storageKey: regex },

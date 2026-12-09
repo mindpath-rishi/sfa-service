@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpStatus,
   Injectable,
   Logger,
@@ -37,6 +38,10 @@ import {
   RouteSession,
   RouteSessionSchema,
 } from 'src/core/database/mongo/schema/route-session.schema';
+import {
+  Activity,
+  ActivitySchema,
+} from 'src/core/database/mongo/schema/activity.schema';
 
 import {
   EXPENSE_OPTION_BY_TAG,
@@ -50,6 +55,9 @@ import {
   AssignEmployeeRateDto,
   CreateExpenseRateDto,
   EmployeeRateQueryDto,
+  ExpenseCycleDto,
+  ExpenseCycleQueryDto,
+  ExpenseDecisionDto,
   ExpenseQueryDto,
   ReplaceWithdrawalChargesDto,
   UpdateExpenseRateDto,
@@ -87,6 +95,9 @@ const addDays = (d: Date, days: number) => {
   return x;
 };
 
+/** Activity name that marks retailing (field work) */
+const RETAILING_ACTIVITY = 'Retailing';
+
 const dayKey = (d: Date) =>
   `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 
@@ -94,6 +105,53 @@ const dayKey = (d: Date) =>
 const inclusiveDays = (from: Date, to: Date) =>
   Math.round((startOfDay(to).getTime() - startOfDay(from).getTime()) / DAY_MS) +
   1;
+
+/** Monday of the week containing d (a Sunday belongs to the week before) */
+const mondayOf = (d: Date) => {
+  const x = startOfDay(d);
+  return addDays(x, -((x.getDay() + 6) % 7));
+};
+
+/** YYYY-MM-DD → local midnight (Date parses it as UTC otherwise) */
+const parseLocalDate = (value: string) => {
+  const [y, m, d] = value.split('-').map(Number);
+  const x = new Date(y, m - 1, d);
+  return x.getFullYear() === y && x.getMonth() === m - 1 && x.getDate() === d
+    ? x
+    : null;
+};
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const monthKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+const dateKey = (d: Date) => `${monthKey(d)}-${pad2(d.getDate())}`;
+
+/** Days in one cycle: Monday → Saturday */
+const CYCLE_LENGTH = 6;
+
+/**
+ * Cycles of a month: every Monday → Saturday week whose Monday falls in it,
+ * numbered Week 1, 2, 3 …
+ */
+const cyclesOfMonth = (year: number, monthIndex: number) => {
+  const first = new Date(year, monthIndex, 1);
+  let monday = addDays(first, (8 - first.getDay()) % 7);
+  const cycles: { cycleWeek: number; weekStart: Date; weekEnd: Date }[] = [];
+  while (monday.getMonth() === monthIndex) {
+    cycles.push({
+      cycleWeek: cycles.length + 1,
+      weekStart: monday,
+      weekEnd: addDays(monday, CYCLE_LENGTH - 1),
+    });
+    monday = addDays(monday, 7);
+  }
+  return cycles;
+};
+
+/** Month + week number of the cycle starting on this Monday */
+const cycleOf = (weekStart: Date) => ({
+  cycleMonth: monthKey(weekStart),
+  cycleWeek: Math.floor((weekStart.getDate() - 1) / 7) + 1,
+});
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -122,6 +180,7 @@ export class ExpenseService
   private readonly employeeModel: Model<HydratedDocument<Employee>>;
   private readonly workSessionModel: Model<HydratedDocument<WorkSession>>;
   private readonly routeSessionModel: Model<HydratedDocument<RouteSession>>;
+  private readonly activityModel: Model<HydratedDocument<Activity>>;
 
   constructor(mongo: MongoService) {
     super(mongo.getModel<Expense>(Expense.name, ExpenseSchema));
@@ -145,6 +204,10 @@ export class ExpenseService
       RouteSession.name,
       RouteSessionSchema,
     );
+    this.activityModel = mongo.getModel<Activity>(
+      Activity.name,
+      ActivitySchema,
+    );
   }
 
   /* ======================================================
@@ -152,14 +215,14 @@ export class ExpenseService
    * ====================================================== */
 
   /** Prefill for the request form — computes everything without saving */
-  async preview() {
-    const data = await this.buildRequest(this.currentUserId());
+  async preview(dto: ExpenseCycleDto = {}) {
+    const data = await this.buildRequest(this.currentUserId(), dto.weekStart);
     return { statusCode: HttpStatus.OK, message: EXPENSE.PREVIEW, data };
   }
 
-  async create() {
+  async create(dto: ExpenseCycleDto = {}) {
     const userId = this.currentUserId();
-    const data = await this.buildRequest(userId);
+    const data = await this.buildRequest(userId, dto.weekStart);
 
     const existing = await this.findOne(
       {
@@ -184,6 +247,48 @@ export class ExpenseService
     };
   }
 
+  /**
+   * Cycles of a month the caller can still raise: started (not in the future)
+   * and without a pending / approved / paid request. Rejected ones reopen.
+   */
+  async getCycles(query: ExpenseCycleQueryDto) {
+    const userId = this.currentUserId();
+    const today = startOfDay(new Date());
+    const [year, month] = (query.month ?? monthKey(today))
+      .split('-')
+      .map(Number);
+
+    const started = cyclesOfMonth(year, month - 1).filter(
+      (c) => c.weekStart <= today,
+    );
+    const taken = started.length
+      ? await this.findLean(
+          {
+            userId,
+            weekStart: { $in: started.map((c) => c.weekStart) },
+            status: { $ne: ExpenseStatus.REJECTED },
+          },
+          { lean: true },
+        )
+      : [];
+    const takenKeys = new Set(
+      taken.map((e) => dateKey(new Date(e.weekStart!))),
+    );
+
+    const data = started
+      .filter((c) => !takenKeys.has(dateKey(c.weekStart)))
+      .map((c) => ({
+        cycleMonth: monthKey(c.weekStart),
+        cycleWeek: c.cycleWeek,
+        label: `Week ${c.cycleWeek}`,
+        weekStart: dateKey(c.weekStart),
+        weekEnd: dateKey(c.weekEnd),
+        isCurrent: c.weekStart.getTime() === mondayOf(today).getTime(),
+      }));
+
+    return { statusCode: HttpStatus.OK, message: EXPENSE.CYCLES_FETCHED, data };
+  }
+
   async findMine(query: ExpenseQueryDto) {
     return this.findAll({ ...query, userId: this.currentUserId() });
   }
@@ -196,6 +301,94 @@ export class ExpenseService
     );
     if (!doc) throw new NotFoundException(EXPENSE.NOT_FOUND);
     return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data: doc };
+  }
+
+  /* ======================================================
+   * MANAGER (APP) — requests of employees reporting to the caller
+   * ====================================================== */
+
+  async findTeam(query: ExpenseQueryDto) {
+    const memberIds = await this.teamMemberIds(this.currentUserId());
+    if (query.userId && !memberIds.includes(query.userId)) {
+      return {
+        statusCode: HttpStatus.OK,
+        message: EXPENSE.FETCHED,
+        data: [],
+        meta: { total: 0, page: query.page ?? 1, limit: query.limit ?? 20 },
+      };
+    }
+
+    const { page = 1, limit = 20 } = query;
+    const filter = this.buildFilter(query);
+    if (!query.userId) filter.userId = { $in: memberIds };
+
+    const result = await this.paginate(filter, {
+      page,
+      limit,
+      sort: { requestedDate: -1 },
+      lean: true,
+    });
+    return {
+      statusCode: HttpStatus.OK,
+      message: EXPENSE.FETCHED,
+      data: result.items,
+      meta: result.meta,
+    };
+  }
+
+  async findTeamById(expenseId: string) {
+    const doc = await this.getTeamExpense(expenseId);
+    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data: doc };
+  }
+
+  async approveTeam(expenseId: string, dto: ExpenseDecisionDto) {
+    const existing = await this.getTeamExpense(expenseId);
+    const data = await this.applyStatus(
+      existing,
+      ExpenseStatus.APPROVED,
+      dto.remarks?.trim() || undefined,
+    );
+    return { statusCode: HttpStatus.OK, message: EXPENSE.APPROVED, data };
+  }
+
+  async rejectTeam(expenseId: string, dto: ExpenseDecisionDto) {
+    const remarks = dto.remarks?.trim();
+    if (!remarks) throw new BadRequestException(EXPENSE.REJECT_REASON_REQUIRED);
+    const existing = await this.getTeamExpense(expenseId);
+    const data = await this.applyStatus(
+      existing,
+      ExpenseStatus.REJECTED,
+      remarks,
+    );
+    return { statusCode: HttpStatus.OK, message: EXPENSE.REJECTED, data };
+  }
+
+  /** Employees with the manager anywhere above them in the hierarchy */
+  private async teamMemberIds(managerId: string) {
+    const members = await this.employeeModel
+      .find(
+        { hierarchyPath: managerId, isDeleted: { $ne: true } },
+        { employeeId: 1 },
+      )
+      .lean<Pick<Employee, 'employeeId'>[]>();
+    return members.map((m) => m.employeeId);
+  }
+
+  /** Expense of a team member (404 if missing, 403 if not the caller's team) */
+  private async getTeamExpense(expenseId: string) {
+    const doc = await this.findOne({ expenseId }, { lean: true });
+    if (!doc) throw new NotFoundException(EXPENSE.NOT_FOUND);
+
+    const managerId = this.currentUserId();
+    const isTeam = await this.employeeModel.exists({
+      employeeId: doc.userId,
+      hierarchyPath: managerId,
+      isDeleted: { $ne: true },
+    });
+    if (!isTeam || doc.userId === managerId) {
+      throw new ForbiddenException(EXPENSE.NOT_YOUR_TEAM);
+    }
+    return doc;
   }
 
   /* ======================================================
@@ -228,22 +421,31 @@ export class ExpenseService
   async updateStatus(expenseId: string, dto: UpdateExpenseStatusDto) {
     const existing = await this.findOne({ expenseId }, { lean: true });
     if (!existing) throw new NotFoundException(EXPENSE.NOT_FOUND);
+    const doc = await this.applyStatus(existing, dto.status, dto.remarks);
+    return { statusCode: HttpStatus.OK, message: EXPENSE.UPDATED, data: doc };
+  }
 
-    if (!ALLOWED_TRANSITIONS[existing.status]?.includes(dto.status)) {
+  /** Validates the transition and records it (with history) */
+  private async applyStatus(
+    existing: Expense,
+    status: ExpenseStatus,
+    remarks?: string,
+  ) {
+    if (!ALLOWED_TRANSITIONS[existing.status]?.includes(status)) {
       throw new BadRequestException(
-        `${EXPENSE.INVALID_STATUS_CHANGE}: ${existing.status} → ${dto.status}`,
+        `${EXPENSE.INVALID_STATUS_CHANGE}: ${existing.status} → ${status}`,
       );
     }
 
     const now = new Date();
     const actionBy = RequestContextStore.getStore()?.userId;
     const update: Partial<Expense> = {
-      status: dto.status,
+      status,
       actionBy,
       actionAt: now,
-      actionRemarks: dto.remarks,
+      actionRemarks: remarks,
     };
-    if (dto.status === ExpenseStatus.SYNCED_TO_ERP) update.erpSyncedAt = now;
+    if (status === ExpenseStatus.SYNCED_TO_ERP) update.erpSyncedAt = now;
 
     // Legacy requests have no history yet: keep their earlier action too
     const history = existing.statusHistory?.length
@@ -258,19 +460,15 @@ export class ExpenseService
             },
           ]
         : [];
-    history.push({
-      status: dto.status,
-      by: actionBy,
-      at: now,
-      remarks: dto.remarks,
-    });
+    history.push({ status, by: actionBy, at: now, remarks });
 
-    const doc = await this.updateOne(
-      { expenseId },
+    // Status in the filter: a concurrent decision makes this a no-op
+    const updated = await this.updateOne(
+      { expenseId: existing.expenseId, status: existing.status },
       { $set: update, $push: { statusHistory: { $each: history } } },
-      { new: true },
     );
-    return { statusCode: HttpStatus.OK, message: EXPENSE.UPDATED, data: doc };
+    if (!updated) throw new ConflictException(EXPENSE.INVALID_STATUS_CHANGE);
+    return this.findOne({ expenseId: existing.expenseId }, { lean: true });
   }
 
   async delete(expenseId: string) {
@@ -423,6 +621,8 @@ export class ExpenseService
         { employeeId: regex },
         { name: regex },
         { manNumber: regex },
+        { expenseTag: regex },
+        { remarks: regex },
       ];
     }
 
@@ -611,28 +811,30 @@ export class ExpenseService
    * CALCULATION ENGINE
    * ====================================================== */
 
-  private async buildRequest(userId: string) {
+  /** Selected cycle's Monday (default: current week); never a future one */
+  private resolveWeekStart(weekStart: string | undefined, today: Date) {
+    if (!weekStart) return mondayOf(today);
+    const monday = parseLocalDate(weekStart);
+    if (!monday || monday.getDay() !== 1) {
+      throw new BadRequestException(EXPENSE.INVALID_CYCLE);
+    }
+    if (monday > today) throw new BadRequestException(EXPENSE.FUTURE_CYCLE);
+    return monday;
+  }
+
+  private async buildRequest(userId: string, selectedWeekStart?: string) {
     const requestedDate = new Date();
     const today = startOfDay(requestedDate);
-    const dow = today.getDay(); // 0 = Sunday
 
-    // Submission window: Monday → Saturday of current week
-    if (dow === 0) throw new BadRequestException(EXPENSE.WINDOW_CLOSED);
-
-    const weekStart = addDays(today, -(dow - 1)); // Monday
-    const toDate = addDays(weekStart, 5); // Saturday
+    // Always the full cycle (Monday → Saturday), whatever day it is raised
+    const weekStart = this.resolveWeekStart(selectedWeekStart, today);
+    const fromDate = weekStart;
+    const toDate = addDays(weekStart, CYCLE_LENGTH - 1); // Saturday
 
     const employee = await this.employeeModel
       .findOne({ employeeId: userId, isDeleted: { $ne: true } })
       .lean<EmployeeWithTag>();
     if (!employee) throw new NotFoundException(EXPENSE.EMPLOYEE_NOT_FOUND);
-
-    // Default Monday; if absent on Monday and requesting later → today
-    let fromDate = weekStart;
-    if (dow !== 1) {
-      const presentOnMonday = await this.hasAttendance(userId, weekStart);
-      if (!presentOnMonday) fromDate = today;
-    }
 
     const noOfDays = inclusiveDays(fromDate, toDate);
 
@@ -661,7 +863,7 @@ export class ExpenseService
     const { routeIds, remarks } = await this.resolveRouteRemarks(
       userId,
       fromDate,
-      requestedDate,
+      toDate < today ? toDate : requestedDate,
     );
 
     return {
@@ -673,6 +875,7 @@ export class ExpenseService
       expenseOption: rate.expenseOption,
       requestedDate,
       weekStart,
+      ...cycleOf(weekStart),
       fromDate,
       toDate,
       noOfDays,
@@ -715,23 +918,26 @@ export class ExpenseService
       throw new BadRequestException(EXPENSE.PREVIOUS_PENDING);
     }
 
+    // Its absences were already deducted by another (later-raised) cycle
+    const alreadyAdjusted = await this.findOne(
+      {
+        previousExpenseId: previous.expenseId,
+        status: { $ne: ExpenseStatus.REJECTED },
+      },
+      { lean: true },
+    );
+    if (alreadyAdjusted) {
+      return {
+        previousExpenseId: undefined,
+        adjustedDates: [] as Date[],
+        carriedInDays: 0,
+      };
+    }
+
     const from = startOfDay(new Date(previous.fromDate));
     const to = endOfDay(new Date(previous.toDate));
 
-    const sessions = await this.workSessionModel
-      .find(
-        {
-          userId,
-          isDeleted: { $ne: true },
-          dayStartTime: { $gte: from, $lte: to },
-        },
-        { dayStartTime: 1 },
-      )
-      .lean<Pick<WorkSession, 'dayStartTime'>[]>();
-
-    const worked = new Set(
-      sessions.map((s) => dayKey(new Date(s.dayStartTime))),
-    );
+    const worked = await this.workedDays(userId, from, to);
 
     const adjustedDates: Date[] = [];
     for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -745,13 +951,58 @@ export class ExpenseService
     };
   }
 
-  private async hasAttendance(userId: string, day: Date) {
-    const found = await this.workSessionModel.exists({
+  /**
+   * Days (dayKey) the user worked between from and to, each counted once
+   * however many sessions it has. A day counts when it is covered by
+   *  - a work session: a day the user forgot to end keeps running into the
+   *    next days, so every day from its start to its end (or now) counts;
+   *  - a Retailing activity (same start → end rule).
+   */
+  private async workedDays(userId: string, from: Date, to: Date) {
+    const overlaps = (startField: string, endField: string) => ({
       userId,
       isDeleted: { $ne: true },
-      dayStartTime: { $gte: startOfDay(day), $lte: endOfDay(day) },
+      [startField]: { $lte: to },
+      $or: [
+        { [endField]: { $gte: from } },
+        { [endField]: null },
+        { [endField]: { $exists: false } },
+      ],
     });
-    return Boolean(found);
+
+    const [sessions, retailing] = await Promise.all([
+      this.workSessionModel
+        .find(overlaps('dayStartTime', 'dayEndTime'), {
+          dayStartTime: 1,
+          dayEndTime: 1,
+        })
+        .lean<Pick<WorkSession, 'dayStartTime' | 'dayEndTime'>[]>(),
+      this.activityModel
+        .find(
+          { ...overlaps('startTime', 'endTime'), name: RETAILING_ACTIVITY },
+          { startTime: 1, endTime: 1 },
+        )
+        .lean<Pick<Activity, 'startTime' | 'endTime'>[]>(),
+    ]);
+
+    const ranges = [
+      ...sessions.map((s) => [s.dayStartTime, s.dayEndTime] as const),
+      ...retailing.map((a) => [a.startTime, a.endTime] as const),
+    ];
+
+    const worked = new Set<string>();
+    const now = new Date();
+    for (const [startAt, endAt] of ranges) {
+      if (!startAt) continue;
+      const start = startOfDay(
+        new Date(Math.max(new Date(startAt).getTime(), from.getTime())),
+      );
+      const end = new Date(
+        Math.min((endAt ? new Date(endAt) : now).getTime(), to.getTime()),
+      );
+      for (let d = start; d <= end; d = addDays(d, 1)) worked.add(dayKey(d));
+    }
+    return worked;
   }
 
   /** Percentage of the slab whose range contains the base amount (0 if none). */
@@ -797,11 +1048,28 @@ export class ExpenseService
    * ====================================================== */
 
   private buildFilter(query: ExpenseQueryDto): FilterQuery<Expense> {
-    const { searchText, status, userId, fromDate, toDate } = query;
+    const {
+      searchText,
+      status,
+      userId,
+      fromDate,
+      toDate,
+      expenseOption,
+      expenseTag,
+      minAmount,
+      maxAmount,
+    } = query;
     const filter: FilterQuery<Expense> = {};
 
     if (status) filter.status = status;
     if (userId) filter.userId = userId;
+    if (expenseOption) filter.expenseOption = expenseOption;
+    if (expenseTag) filter.expenseTag = expenseTag;
+    if (minAmount != null || maxAmount != null) {
+      filter.totalAmount = {};
+      if (minAmount != null) filter.totalAmount.$gte = minAmount;
+      if (maxAmount != null) filter.totalAmount.$lte = maxAmount;
+    }
 
     if (fromDate || toDate) {
       filter.requestedDate = {};
@@ -815,6 +1083,9 @@ export class ExpenseService
         { expenseId: regex },
         { employeeName: regex },
         { manNumber: regex },
+        { userId: regex },
+        { expenseTag: regex },
+        { remarks: regex },
       ];
     }
 

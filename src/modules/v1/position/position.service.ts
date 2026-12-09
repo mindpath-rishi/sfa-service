@@ -1,3 +1,8 @@
+import {
+  assertNotOnActiveDay,
+  changedFields,
+} from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 import { PositionStatus } from 'src/shared/enums/position.enums';
 import {
   BadRequestException,
@@ -363,9 +368,10 @@ export class PositionService extends MongoRepository<Position> {
       if (session) childrenQuery.session(session);
       const children = await childrenQuery;
 
-      for (const child of children) {
-        await this.model.updateOne(
-          { positionId: child.positionId },
+      // All siblings get the same paths: one write per level, not per child.
+      if (children.length) {
+        await this.model.updateMany(
+          { positionId: { $in: children.map((c) => c.positionId) } },
           {
             $set: {
               hierarchyPath: childPositionHierarchyPath,
@@ -374,13 +380,19 @@ export class PositionService extends MongoRepository<Position> {
           },
           { session },
         );
-        if (child.employeeId) {
-          await this.employeeModel.updateOne(
-            { employeeId: child.employeeId, isDeleted: { $ne: true } },
+        const childEmployeeIds = children
+          .map((c) => c.employeeId)
+          .filter(Boolean);
+        if (childEmployeeIds.length) {
+          await this.employeeModel.updateMany(
+            { employeeId: { $in: childEmployeeIds }, isDeleted: { $ne: true } },
             { $set: { hierarchyPath: childEmployeeHierarchyPath } },
             { session },
           );
         }
+      }
+
+      for (const child of children) {
         queue.push({
           positionId: child.positionId,
           employeeHierarchyPath: childEmployeeHierarchyPath,
@@ -663,6 +675,20 @@ export class PositionService extends MongoRepository<Position> {
   async create(payload: CreatePositionDto) {
     try {
       return await this.withTransaction(async (session) => {
+        // Day-started lock: don't give someone mid-day a new position / role,
+        // or attach vans that are out on their day.
+        if (payload.employeeId || payload.vanIds?.length) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            {
+              employeeIds: [payload.employeeId],
+              vanIds: payload.vanIds ?? [],
+            },
+            `create a position for ${payload.employeeId ?? 'these vans'}`,
+            session,
+          );
+        }
+
         await this.validateVanIds(payload.vanIds);
         const role = await this.validatePositionAssignments(
           payload.roleId,
@@ -837,7 +863,7 @@ export class PositionService extends MongoRepository<Position> {
     if (hierarchyDepth) filter.hierarchyDepth = hierarchyDepth;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [
         { positionId: regex },
         { name: regex },
@@ -889,6 +915,28 @@ export class PositionService extends MongoRepository<Position> {
           { session, lean: true },
         );
         if (!existing) throw new NotFoundException(POSITION.NOT_FOUND);
+
+        // Day-started lock: the salesman's position / vans are frozen mid-day.
+        const lockedChanges = changedFields(dto as any, existing as any, [
+          'employeeId',
+          'vanIds',
+          'roleId',
+          'reportTo',
+          'parentCategoryId',
+          'status',
+        ]);
+        if (lockedChanges.length) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            {
+              employeeIds: [existing.employeeId, dto.employeeId],
+              vanIds: [...(existing.vanIds ?? []), ...(dto.vanIds ?? [])],
+            },
+            `change ${lockedChanges.join(', ')} of position ${positionId}`,
+            session,
+          );
+        }
+
         const nextRoleId = dto.roleId ?? existing.roleId;
         const nextVanIds = dto.vanIds ?? existing.vanIds ?? [];
         const nextOfflineAccessAllowed =
@@ -1050,6 +1098,12 @@ export class PositionService extends MongoRepository<Position> {
     const existing = await this.findOne({ positionId });
 
     if (!existing) throw new NotFoundException(POSITION.NOT_FOUND);
+
+    await assertNotOnActiveDay(
+      this.model.db,
+      { employeeIds: [existing.employeeId], vanIds: existing.vanIds ?? [] },
+      `delete position ${positionId}`,
+    );
 
     const childPosition = await this.model
       .findOne({

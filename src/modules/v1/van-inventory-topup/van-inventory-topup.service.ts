@@ -200,6 +200,34 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
     const processedItems: any[] = [];
     const resolvedProductIds = new Set<string>();
 
+    // Resolve every item's product (by productId or productSysCode) in one query.
+    const identifiers = [
+      ...new Set(
+        items
+          .map((item) => String(item.productId || '').trim())
+          .filter(Boolean),
+      ),
+    ];
+    const productByIdentifier = new Map<string, any>();
+    if (identifiers.length) {
+      const products = await this.productService.findLean({
+        $or: [
+          { productId: { $in: identifiers } },
+          { productSysCode: { $in: identifiers } },
+        ],
+      });
+      // productId matches win over productSysCode matches (as with $or + findOne
+      // on a unique key, an identifier maps to at most one product per field).
+      for (const p of products as any[]) {
+        const sys = String(p.productSysCode ?? '').trim();
+        if (sys && !productByIdentifier.has(sys))
+          productByIdentifier.set(sys, p);
+      }
+      for (const p of products as any[]) {
+        productByIdentifier.set(String(p.productId).trim(), p);
+      }
+    }
+
     for (const item of items) {
       const productIdentifier = String(item.productId || '').trim();
       if (!productIdentifier) {
@@ -207,15 +235,7 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
           'Every top-up item must have a product identifier',
         );
       }
-      const product = await this.productService.findOne(
-        {
-          $or: [
-            { productId: productIdentifier },
-            { productSysCode: productIdentifier },
-          ],
-        },
-        { lean: true },
-      );
+      const product = productByIdentifier.get(productIdentifier);
 
       if (!product) {
         throw new BadRequestException(
@@ -789,12 +809,25 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
     let synced = 0;
     let failed = 0;
 
+    // Load each top-up once and export its pending items together
+    // (was one top-up lookup per item).
+    const itemsByTopup = new Map<string, any[]>();
     for (const item of items) {
-      const topup = await this.findOne({
-        vanInventoryTopupId: item.vanInventoryTopupId,
-      });
-      if (!topup) continue;
-      const result = await this.exportItemsToErpStockRequest(topup, [item]);
+      const key = String(item.vanInventoryTopupId);
+      if (!itemsByTopup.has(key)) itemsByTopup.set(key, []);
+      itemsByTopup.get(key)!.push(item);
+    }
+    const topups = itemsByTopup.size
+      ? await this.find({
+          vanInventoryTopupId: { $in: [...itemsByTopup.keys()] },
+        })
+      : [];
+
+    for (const topup of topups) {
+      const result = await this.exportItemsToErpStockRequest(
+        topup,
+        itemsByTopup.get(String(topup.vanInventoryTopupId)) ?? [],
+      );
       synced += result.synced;
       failed += result.failed;
     }
@@ -1070,11 +1103,26 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
     }
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(
+        searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        'i',
+      );
+      // Salesman name lives on the employee, not the top-up
+      const matchedEmployees = await this.employeeModel
+        .find({ name: regex })
+        .select('employeeId')
+        .limit(200)
+        .lean();
       filter.$or = [
         { vanName: regex },
+        { vanId: regex },
         { employeeId: regex },
         { vanInventoryTopupId: regex },
+        { reference: regex },
+        { remark: regex },
+        ...(matchedEmployees.length
+          ? [{ employeeId: { $in: matchedEmployees.map((e) => e.employeeId) } }]
+          : []),
       ];
     }
 

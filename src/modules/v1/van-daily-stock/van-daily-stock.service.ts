@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -90,7 +91,7 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ vanDailyStockId: regex }];
     }
 
@@ -98,6 +99,7 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: query.cursor,
       lean: true,
     });
 

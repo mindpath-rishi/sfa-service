@@ -9,7 +9,7 @@ export type RouteDocument = HydratedDocument<Route>;
 
 @Schema({ _id: false, timestamps: false })
 export class RouteCustomer {
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Customer', required: true, type: String })
   customerId!: string;
 
   @Prop({ required: true, type: Number, min: 1 })
@@ -52,24 +52,28 @@ export class Route {
    * ====================================================== */
 
   @Prop({
+    ref: 'Country',
     type: String,
     index: true,
   })
   countryId!: string;
 
   @Prop({
+    ref: 'CustomerCategory',
     type: String,
     index: true,
   })
   customerCategoryId!: string;
 
   @Prop({
+    ref: 'Province',
     type: String,
     index: true,
   })
   provinceId!: string;
 
   @Prop({
+    ref: 'Market',
     type: String,
     index: true,
   })

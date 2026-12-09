@@ -15,13 +15,19 @@ export class StockCount {
   @Prop({ type: String, required: true, unique: true })
   stockCountId!: string;
 
-  @Prop({ type: String, required: true, unique: true, index: true })
+  @Prop({
+    ref: 'WorkSession',
+    type: String,
+    required: true,
+    unique: true,
+    index: true,
+  })
   workSessionId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Van', type: String, required: true, index: true })
   vanId!: string;
 
-  @Prop({ type: String, required: true })
+  @Prop({ ref: 'Employee', type: String, required: true })
   employeeId!: string;
 
   /* ======================================================
@@ -95,13 +101,13 @@ export class StockCount {
   @Prop()
   remark?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'Employee', type: String })
   createdById?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'Employee', type: String })
   updatedById?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'Employee', type: String })
   approvedById?: string;
 
   @Prop({ type: Date })

@@ -49,7 +49,7 @@ export class VanInventoryTopup {
    * ====================================================== */
 
   // Van reference (vans.vanId)
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Van', type: String, required: true, index: true })
   vanId!: string;
 
   // Van reference (vans.vanId)
@@ -57,7 +57,7 @@ export class VanInventoryTopup {
   vanName!: string;
 
   // Van reference (vans.vanId)
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Employee', type: String, required: true, index: true })
   employeeId!: string;
 
   // Warehouse reference (warehouses.warehouseId)

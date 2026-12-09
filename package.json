@@ -36,7 +36,9 @@
     "sync:sales-erp": "ts-node -r tsconfig-paths/register scripts/sync-sales-erp.ts",
     "migrate:position-mapping": "ts-node -r tsconfig-paths/register scripts/migrate-position-mapping.ts",
     "migrate:sales-position-hierarchy": "ts-node -r tsconfig-paths/register scripts/migrate-sales-position-hierarchy.ts",
-    "migrate:unique-visit-indexes": "ts-node -r tsconfig-paths/register scripts/migrate-unique-visit-indexes.ts"
+    "migrate:unique-visit-indexes": "ts-node -r tsconfig-paths/register scripts/migrate-unique-visit-indexes.ts",
+    "migrate:sync-indexes": "ts-node -r tsconfig-paths/register scripts/sync-indexes.ts",
+    "migrate:search-tokens": "ts-node -r tsconfig-paths/register scripts/backfill-search-tokens.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

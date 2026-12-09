@@ -33,10 +33,10 @@ export class VanErpClosing {
    * NORMALIZED REFERENCES
    * ====================================================== */
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Van', required: true, index: true, type: String })
   vanId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Product', required: true, index: true, type: String })
   productId!: string;
 
   @Prop({ type: Number, required: true, default: 0 })

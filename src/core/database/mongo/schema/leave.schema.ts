@@ -30,7 +30,7 @@ export class Leave {
   leaveId!: string;
 
   // User who performed the Leave
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Employee', required: true, type: String })
   userId!: string;
 
   // User name (for quick reference)

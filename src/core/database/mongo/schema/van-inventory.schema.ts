@@ -37,13 +37,13 @@ export class VanInventory {
    * PRODUCT REFERENCE
    * ====================================================== */
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Product', required: true, index: true, type: String })
   productId!: string;
 
   /* ======================================================
    * VAN REFERENCE
    * ====================================================== */
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Van', required: true, index: true, type: String })
   vanId!: string;
 
   /* ======================================================
@@ -88,3 +88,5 @@ export class VanInventory {
 }
 
 export const VanInventorySchema = SchemaFactory.createForClass(VanInventory);
+
+VanInventorySchema.index({ vanId: 1, productId: 1 });

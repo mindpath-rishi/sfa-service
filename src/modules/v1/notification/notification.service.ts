@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Notification Service
  * --------------------
@@ -178,7 +179,7 @@ export class NotificationService extends MongoRepository<Notification> {
     if (platform) filter.$or = [{ platform }, { platforms: platform }];
     if (category) filter.category = category;
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ title: regex }, { body: regex }, { category: regex }];
     }
 
@@ -186,6 +187,7 @@ export class NotificationService extends MongoRepository<Notification> {
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: query.cursor,
     });
 
     return {

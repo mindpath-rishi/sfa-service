@@ -26,13 +26,13 @@ export class InventoryTransaction {
    * REFERENCES
    * ====================================================== */
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Product', required: true, index: true, type: String })
   productId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Van', required: true, index: true, type: String })
   vanId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   employeeId!: string;
 
   @Prop({ type: String, index: true })

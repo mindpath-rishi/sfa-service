@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   BadRequestException,
   Injectable,
@@ -384,7 +385,7 @@ export class RouteSessionService extends MongoRepository<RouteSession> {
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ routeSessionId: regex }];
     }
 
@@ -392,6 +393,7 @@ export class RouteSessionService extends MongoRepository<RouteSession> {
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: query.cursor,
       lean: true,
     });
 

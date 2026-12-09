@@ -7,10 +7,10 @@ export type VanInventoryTopupItemDocument =
 
 @Schema({ collection: 'van_inventory_topup_items', timestamps: true })
 export class VanInventoryTopupItem {
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'VanInventoryTopup', type: String, required: true, index: true })
   vanInventoryTopupId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Product', type: String, required: true, index: true })
   productId!: string;
 
   @Prop({ type: String, required: true })

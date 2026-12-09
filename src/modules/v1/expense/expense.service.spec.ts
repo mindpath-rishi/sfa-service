@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
@@ -58,6 +59,7 @@ type ExpenseFilter = {
   userId?: string;
   status?: { $ne: ExpenseStatus };
   weekStart?: Date | { $lt: Date };
+  previousExpenseId?: string;
 };
 
 type ListFilter = {
@@ -91,7 +93,13 @@ describe('ExpenseService', () => {
   };
   let rates: RateRow[];
   let slabs: { minAmount: number; maxAmount: number; chargePercent: number }[];
-  let sessions: { userId: string; dayStartTime: Date }[];
+  let sessions: { userId: string; dayStartTime: Date; dayEndTime?: Date }[];
+  let activities: {
+    userId: string;
+    name: string;
+    startTime: Date;
+    endTime?: Date;
+  }[];
   let routeSessions: {
     userId: string;
     routeId: string;
@@ -149,12 +157,31 @@ describe('ExpenseService', () => {
       { minAmount: 1001, maxAmount: 5000, chargePercent: 3 },
     ];
     sessions = [];
+    activities = [];
     routeSessions = [];
     expenses = [];
 
     employeeModel = {
       findOne: jest.fn((f: { employeeId: string }) =>
         chain(employees.find((e) => e.employeeId === f.employeeId) ?? null),
+      ),
+      find: jest.fn((f: { hierarchyPath: string }) =>
+        chain(
+          employees.filter((e) =>
+            ((e.hierarchyPath as string[]) ?? []).includes(f.hierarchyPath),
+          ),
+        ),
+      ),
+      exists: jest.fn((f: { employeeId: string; hierarchyPath: string }) =>
+        Promise.resolve(
+          employees.some(
+            (e) =>
+              e.employeeId === f.employeeId &&
+              ((e.hierarchyPath as string[]) ?? []).includes(f.hierarchyPath),
+          )
+            ? { _id: 'x' }
+            : null,
+        ),
       ),
       aggregate: jest.fn().mockResolvedValue([{ _id: 'R-UPC', count: 1 }]),
       countDocuments: jest.fn((f: { expenseRateId: string }) =>
@@ -204,24 +231,37 @@ describe('ExpenseService', () => {
       deleteMany: jest.fn().mockResolvedValue({}),
       insertMany: jest.fn().mockResolvedValue([]),
     };
+    // Overlap query: starts on/before `to`, ends on/after `from` (or open)
+    type Overlap = {
+      userId: string;
+      name?: string;
+      $or: Record<string, { $gte?: Date }>[];
+      [field: string]: unknown;
+    };
+    const overlapping = <T extends Record<string, unknown>>(
+      rows: T[],
+      f: Overlap,
+      startField: string,
+      endField: string,
+    ) => {
+      const to = (f[startField] as Range).$lte as Date;
+      const from = f.$or[0][endField].$gte as Date;
+      return rows.filter(
+        (r) =>
+          r.userId === f.userId &&
+          (f.name === undefined || r.name === f.name) &&
+          +(r[startField] as Date) <= +to &&
+          (!r[endField] || +(r[endField] as Date) >= +from),
+      );
+    };
     const workSessionModel = {
-      find: jest.fn((f: { userId: string; dayStartTime: Range }) =>
-        chain(
-          sessions.filter(
-            (s) =>
-              s.userId === f.userId && inRange(s.dayStartTime, f.dayStartTime),
-          ),
-        ),
+      find: jest.fn((f: Overlap) =>
+        chain(overlapping(sessions, f, 'dayStartTime', 'dayEndTime')),
       ),
-      exists: jest.fn((f: { userId: string; dayStartTime: Range }) =>
-        Promise.resolve(
-          sessions.some(
-            (s) =>
-              s.userId === f.userId && inRange(s.dayStartTime, f.dayStartTime),
-          )
-            ? { _id: 'x' }
-            : null,
-        ),
+    };
+    const activityModel = {
+      find: jest.fn((f: Overlap) =>
+        chain(overlapping(activities, f, 'startTime', 'endTime')),
       ),
     };
     const routeSessionModel = {
@@ -244,6 +284,7 @@ describe('ExpenseService', () => {
       Employee: employeeModel,
       WorkSession: workSessionModel,
       RouteSession: routeSessionModel,
+      Activity: activityModel,
     };
     const mongo = { getModel: jest.fn((name: string) => models[name]) };
 
@@ -261,6 +302,10 @@ describe('ExpenseService', () => {
       if (filter.expenseId)
         rows = rows.filter((e) => e.expenseId === filter.expenseId);
       if (filter.userId) rows = rows.filter((e) => e.userId === filter.userId);
+      if (filter.previousExpenseId)
+        rows = rows.filter(
+          (e) => e.previousExpenseId === filter.previousExpenseId,
+        );
       const notStatus = filter.status?.$ne;
       if (notStatus) rows = rows.filter((e) => e.status !== notStatus);
       const week = filter.weekStart;
@@ -310,6 +355,7 @@ describe('ExpenseService', () => {
       ...days.map((day) => ({
         userId: USER,
         dayStartTime: new Date(+day + 9 * 3600e3),
+        dayEndTime: new Date(+day + 17 * 3600e3),
       })),
     );
 
@@ -328,8 +374,8 @@ describe('ExpenseService', () => {
    * 2. SUBMISSION WINDOW & DATE SELECTION
    * ====================================================== */
 
-  describe('date selection', () => {
-    it('defaults to Monday → Saturday when requested on Monday', async () => {
+  describe('cycle selection', () => {
+    it('defaults to the current week, Monday → Saturday', async () => {
       at(d(2026, 11, 23, 8));
       const { data } = await run(() => service.preview());
 
@@ -340,37 +386,48 @@ describe('ExpenseService', () => {
       expect(data.noOfDays).toBe(6);
     });
 
-    it('starts from request date when absent on Monday', async () => {
-      at(d(2026, 11, 25, 11)); // Wednesday
-      const { data } = await run(() => service.preview());
-
-      expect(data.fromDate).toEqual(d(2026, 11, 25));
-      expect(data.toDate).toEqual(d(2026, 11, 28));
-      expect(data.noOfDays).toBe(4);
-    });
-
-    it('keeps Monday as from date when present on Monday but requesting later', async () => {
-      present(MON);
-      at(d(2026, 11, 25, 11));
+    it('always covers the full cycle, whatever day it is raised', async () => {
+      at(d(2026, 11, 27, 11)); // Friday, absent Monday
       const { data } = await run(() => service.preview());
 
       expect(data.fromDate).toEqual(MON);
+      expect(data.toDate).toEqual(d(2026, 11, 28));
       expect(data.noOfDays).toBe(6);
     });
 
-    it('allows a Saturday request for a single day', async () => {
-      at(d(2026, 11, 28, 16));
+    it('treats Sunday as part of the week that just ended', async () => {
+      at(d(2026, 11, 29, 10));
       const { data } = await run(() => service.preview());
-
-      expect(data.fromDate).toEqual(d(2026, 11, 28));
-      expect(data.noOfDays).toBe(1);
+      expect(data.weekStart).toEqual(MON);
     });
 
-    it('rejects requests on Sunday', async () => {
-      at(d(2026, 11, 29, 10));
-      await expect(run(() => service.preview())).rejects.toThrow(
-        EXPENSE.WINDOW_CLOSED,
+    it('raises a selected past cycle and records its month + week', async () => {
+      at(d(2026, 12, 9, 10));
+      const { data } = await run(() =>
+        service.preview({ weekStart: '2026-11-23' }),
       );
+
+      expect(data.fromDate).toEqual(MON);
+      expect(data.toDate).toEqual(d(2026, 11, 28));
+      expect(data.cycleMonth).toBe('2026-11');
+      expect(data.cycleWeek).toBe(4);
+    });
+
+    it.each(['2026-11-24', '2026-02-30'])(
+      'rejects %s (not a Monday)',
+      async (weekStart) => {
+        at(d(2026, 12, 9, 10));
+        await expect(run(() => service.preview({ weekStart }))).rejects.toThrow(
+          EXPENSE.INVALID_CYCLE,
+        );
+      },
+    );
+
+    it('rejects a future cycle', async () => {
+      at(d(2026, 11, 23, 8));
+      await expect(
+        run(() => service.preview({ weekStart: '2026-11-30' })),
+      ).rejects.toThrow(EXPENSE.FUTURE_CYCLE);
     });
 
     it('records the request timestamp', async () => {
@@ -382,9 +439,53 @@ describe('ExpenseService', () => {
     });
   });
 
-  /* ======================================================
-   * 3. CYCLE CALCULATION ENGINE
-   * ====================================================== */
+  describe('cycles of a month', () => {
+    const findLeanRows = (rows: Partial<ExpenseRow>[]) =>
+      repoFindLean.mockImplementation((raw) => {
+        const f = raw as { weekStart: { $in: Date[] } };
+        return Promise.resolve(
+          rows.filter((r) =>
+            f.weekStart.$in.some((w) => +w === +(r.weekStart as Date)),
+          ),
+        );
+      });
+
+    it('lists started weeks whose Monday is in the month', async () => {
+      at(d(2026, 11, 25, 10));
+      const { data } = await run(() => service.getCycles({ month: '2026-11' }));
+      // Mondays in Nov 2026: 2, 9, 16, 23 (30 is still in the future)
+      expect(data.map((c) => c.weekStart)).toEqual([
+        '2026-11-02',
+        '2026-11-09',
+        '2026-11-16',
+        '2026-11-23',
+      ]);
+      expect(data[0]).toMatchObject({
+        label: 'Week 1',
+        weekEnd: '2026-11-07',
+        isCurrent: false,
+      });
+      expect(data[3].isCurrent).toBe(true);
+    });
+
+    it('hides cycles already raised (rejected ones stay open)', async () => {
+      at(d(2026, 12, 9, 10));
+      findLeanRows([{ weekStart: d(2026, 11, 9) }]);
+      const { data } = await run(() => service.getCycles({ month: '2026-11' }));
+      expect(repoFindLean.mock.calls[0][0]).toMatchObject({
+        userId: USER,
+        status: { $ne: ExpenseStatus.REJECTED },
+      });
+      expect(data.map((c) => c.cycleWeek)).toEqual([1, 3, 4, 5]);
+    });
+
+    it('is empty for a future month', async () => {
+      at(d(2026, 11, 25, 10));
+      const { data } = await run(() => service.getCycles({ month: '2027-01' }));
+      expect(data).toEqual([]);
+      expect(repoFindLean).not.toHaveBeenCalled();
+    });
+  });
 
   describe('cycle calculation', () => {
     beforeEach(() => at(d(2026, 11, 23, 8)));
@@ -422,6 +523,40 @@ describe('ExpenseService', () => {
       );
       const { data } = await run(() => service.preview());
       expect(data.toBeAdjustedDays).toBe(0);
+    });
+
+    it('counts every day an unended work session ran into', async () => {
+      previousCycle();
+      present(PREV_MON);
+      sessions.push({
+        userId: USER,
+        dayStartTime: new Date(+d(2026, 11, 17) + 9 * 3600e3),
+        // not ended Tue → auto-closed Thu night
+        dayEndTime: new Date(+d(2026, 11, 19) + 23.75 * 3600e3),
+      });
+      const { data } = await run(() => service.preview());
+      expect(data.adjustedDates).toEqual([d(2026, 11, 20), PREV_SAT]);
+    });
+
+    it('counts a day with Retailing activity as worked', async () => {
+      previousCycle();
+      present(PREV_MON, d(2026, 11, 17), d(2026, 11, 18), d(2026, 11, 19));
+      activities.push(
+        {
+          userId: USER,
+          name: 'Retailing',
+          startTime: new Date(+d(2026, 11, 20) + 10 * 3600e3),
+          endTime: new Date(+d(2026, 11, 20) + 12 * 3600e3),
+        },
+        {
+          userId: USER,
+          name: 'Break',
+          startTime: new Date(+PREV_SAT + 10 * 3600e3),
+          endTime: new Date(+PREV_SAT + 11 * 3600e3),
+        },
+      );
+      const { data } = await run(() => service.preview());
+      expect(data.adjustedDates).toEqual([PREV_SAT]);
     });
 
     it('uses the previous cycle range, not a full week, when it started mid-week', async () => {
@@ -462,6 +597,20 @@ describe('ExpenseService', () => {
       );
     });
 
+    it('skips a previous cycle another request already adjusted against', async () => {
+      previousCycle(); // fully absent
+      expenses.push({
+        expenseId: 'EXP-LATER',
+        userId: USER,
+        weekStart: d(2026, 12, 7),
+        previousExpenseId: 'EXP-PREV',
+        status: ExpenseStatus.APPROVED,
+      });
+      const { data } = await run(() => service.preview());
+      expect(data.previousExpenseId).toBeUndefined();
+      expect(data.toBeAdjustedDays).toBe(0);
+    });
+
     it('uses only the most recent previous cycle', async () => {
       previousCycle();
       expenses.push({
@@ -477,13 +626,12 @@ describe('ExpenseService', () => {
     });
 
     it('does not let payable days go below zero and carries the rest forward', async () => {
-      at(d(2026, 11, 27, 8)); // Friday, absent Monday → 2 days
-      previousCycle(); // fully absent → 6 days to adjust
+      previousCycle({ carryForwardDays: 4 }); // fully absent → 6 + 4 to adjust
 
       const { data } = await run(() => service.preview());
 
-      expect(data.noOfDays).toBe(2);
-      expect(data.toBeAdjustedDays).toBe(2);
+      expect(data.noOfDays).toBe(6);
+      expect(data.toBeAdjustedDays).toBe(6);
       expect(data.carryForwardDays).toBe(4);
       expect(data.payableDays).toBe(0);
       expect(data.withdrawalCharges).toBe(0);
@@ -621,13 +769,15 @@ describe('ExpenseService', () => {
       expect(data.remarks).toBe('Kitwe Local, Ndola, R3');
     });
 
-    it('starts from today when absent on Monday', async () => {
-      at(d(2026, 11, 25, 10)); // Wed, no Monday attendance
+    it('covers a past cycle up to its Saturday only', async () => {
+      at(d(2026, 12, 2, 10));
       route('R1', 'Kitwe Local', d(2026, 11, 24), 8);
-      route('R2', 'Ndola', d(2026, 11, 25), 8);
+      route('R2', 'Ndola', d(2026, 12, 1), 8); // next cycle
 
-      const { data } = await run(() => service.preview());
-      expect(data.remarks).toBe('Ndola');
+      const { data } = await run(() =>
+        service.preview({ weekStart: '2026-11-23' }),
+      );
+      expect(data.remarks).toBe('Kitwe Local');
     });
 
     it('is empty when no route has been started', async () => {
@@ -784,6 +934,85 @@ describe('ExpenseService', () => {
   /* ======================================================
    * 4. ERP EXPORT & LISTING
    * ====================================================== */
+
+  describe('manager approval', () => {
+    const MANAGER = 'MGR-1';
+
+    beforeEach(() => {
+      employees[0].hierarchyPath = ['HEAD-1', MANAGER];
+      employees.push({ employeeId: 'EMP-OTHER', hierarchyPath: ['MGR-2'] });
+      expenses.push(
+        { expenseId: 'EXP-1', userId: USER, status: ExpenseStatus.PENDING },
+        {
+          expenseId: 'EXP-2',
+          userId: 'EMP-OTHER',
+          status: ExpenseStatus.PENDING,
+        },
+      );
+    });
+
+    it('lists only requests of the manager’s team', async () => {
+      const paginate = jest
+        .spyOn(service, 'paginate')
+        .mockResolvedValue({ items: [], meta: {} } as never);
+      await run(() => service.findTeam({}), MANAGER);
+      expect(paginate.mock.calls[0][0]).toMatchObject({
+        userId: { $in: [USER] },
+      });
+    });
+
+    it('returns nothing for a userId outside the team', async () => {
+      const paginate = jest.spyOn(service, 'paginate');
+      const res = await run(
+        () => service.findTeam({ userId: 'EMP-OTHER' }),
+        MANAGER,
+      );
+      expect(res.data).toEqual([]);
+      expect(paginate).not.toHaveBeenCalled();
+    });
+
+    it('approves a pending request of a team member', async () => {
+      await run(() => service.approveTeam('EXP-1', {}), MANAGER);
+      expect(expenses[0]).toMatchObject({
+        status: ExpenseStatus.APPROVED,
+        actionBy: MANAGER,
+      });
+    });
+
+    it('lets a higher-level manager act as well', async () => {
+      await run(
+        () => service.rejectTeam('EXP-1', { remarks: 'Wrong week' }),
+        'HEAD-1',
+      );
+      expect(expenses[0]).toMatchObject({
+        status: ExpenseStatus.REJECTED,
+        actionRemarks: 'Wrong week',
+      });
+    });
+
+    it('requires a reason to reject', async () => {
+      await expect(
+        run(() => service.rejectTeam('EXP-1', { remarks: '  ' }), MANAGER),
+      ).rejects.toThrow(EXPENSE.REJECT_REASON_REQUIRED);
+      expect(repoUpdateOne).not.toHaveBeenCalled();
+    });
+
+    it('forbids acting on another team’s request', async () => {
+      await expect(
+        run(() => service.approveTeam('EXP-2', {}), MANAGER),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        run(() => service.findTeamById('EXP-2'), MANAGER),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('does not re-decide an approved request', async () => {
+      expenses[0].status = ExpenseStatus.APPROVED;
+      await expect(
+        run(() => service.rejectTeam('EXP-1', { remarks: 'x' }), MANAGER),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
 
   describe('ERP export & listing', () => {
     const row = {

@@ -1,11 +1,20 @@
 import { MongooseModuleOptions } from '@nestjs/mongoose';
-import { Connection } from 'mongoose';
+import mongoose, { Connection } from 'mongoose';
 import { LoggerService } from 'src/core/logger/logger.service';
 import { timestampsPlugin } from '../database/mongo/plugins/timestamps.plugin';
 import { softDeletePlugin } from '../database/mongo/plugins/soft-delete.plugin';
 import { syncAuditPlugin } from '../database/mongo/plugins/sync-audit.plugin';
+import {
+  deleteRestrictPlugin,
+  refIntegrityPlugin,
+} from '../database/mongo/plugins/ref-integrity.plugin';
+import { queryGuardPlugin } from '../database/mongo/plugins/query-guard.plugin';
 import { auditPlugin } from '../database/mongo/plugins/audit-logs.plugin';
 import { AUDITED_MODULES } from '../database/mongo/plugins/audit-registry';
+
+/* ==================== VALIDATION ==================== */
+// Apply schema validators (required/enum/min/...) on updates too, not just on create.
+mongoose.set('runValidators', true);
 
 export const mongoConfig = (
   uri: string,
@@ -28,6 +37,9 @@ export const mongoConfig = (
     connection.plugin(timestampsPlugin);
     connection.plugin(softDeletePlugin);
     connection.plugin(syncAuditPlugin);
+    connection.plugin(refIntegrityPlugin);
+    connection.plugin(deleteRestrictPlugin);
+    connection.plugin(queryGuardPlugin);
     for (const { schema, entity, idField } of AUDITED_MODULES) {
       schema.plugin(auditPlugin, { entity, idField });
     }

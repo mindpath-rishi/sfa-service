@@ -49,6 +49,16 @@ export class RouteCustomerMappingQueryDto extends PaginationDto {
   customerId?: string;
 
   @ApiPropertyOptional({
+    type: String,
+    description: 'Comma-separated customer IDs (max 500)',
+    example: 'CUST0001,CUST0002',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(10_000)
+  customerIds?: string;
+
+  @ApiPropertyOptional({
     type: Number,
     description: 'Supports operators: gt, gte, lt, lte',
     example: 10,

@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   BadRequestException,
   ConflictException,
@@ -266,7 +267,6 @@ export class SchemeService extends MongoRepository<Scheme> {
       if (new Date(payload.startDate) > new Date(payload.endDate)) {
         throw new ConflictException(SCHEME.INVALID_PERIOD);
       }
-
       const groupFields = await this.prepareGroupScheme(payload);
       this.validateApplicabilityScope({ ...payload, ...groupFields });
 
@@ -321,7 +321,7 @@ export class SchemeService extends MongoRepository<Scheme> {
     }
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ schemeId: regex }, { name: regex }];
     }
 
@@ -403,9 +403,7 @@ export class SchemeService extends MongoRepository<Scheme> {
 
   async delete(schemeId: string) {
     const existing = await this.findOne({ schemeId });
-
     if (!existing) throw new NotFoundException(SCHEME.NOT_FOUND);
-
     await this.softDelete({ schemeId });
 
     return {

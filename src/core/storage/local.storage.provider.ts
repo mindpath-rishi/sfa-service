@@ -156,7 +156,10 @@ export class LocalStorageProvider implements StorageProvider {
 
     key = key.replace(/^\/+/, '');
 
-    const fullPath = path.join(this.baseDir, key);
+    const fullPath = path.resolve(this.baseDir, key);
+
+    // Never delete outside uploads/ (e.g. a key like "../../.env").
+    if (!fullPath.startsWith(this.baseDir + path.sep)) return;
 
     if (fs.existsSync(fullPath)) {
       await fs.promises.unlink(fullPath);

@@ -96,6 +96,21 @@ export class WorkSessionController {
   }
 
   /**
+   * Auto-close open days (runs nightly at 23:45; manual trigger)
+   * ------------------------------------------------------------
+   */
+  @BackOfficeOnly()
+  @Permissions('WORK_SESSION_END')
+  @Post('auto-close')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'End every day not ended by its user (stock carried forward)',
+  })
+  async autoClose() {
+    return this.service.autoCloseOpenDays();
+  }
+
+  /**
    * Get Today Active Work Session
    * ---------------------
    */

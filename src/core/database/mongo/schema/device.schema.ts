@@ -23,7 +23,7 @@ export class UserDevice {
    * ====================================================== */
 
   // Business user identifier (profileId)
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   userId!: string;
 
   // Server-generated session identifier

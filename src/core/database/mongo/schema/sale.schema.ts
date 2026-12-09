@@ -44,16 +44,16 @@ export class Sale {
    * REFERENCES
    * ====================================================== */
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Van', type: String, required: true, index: true })
   vanId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'ShopVisit', type: String, required: true, index: true })
   visitId!: string;
 
   @Prop({ type: String, required: true, index: true })
   vanName!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Customer', type: String, required: true, index: true })
   customerId!: string;
 
   @Prop({ type: String, required: true, index: true })
@@ -98,7 +98,7 @@ export class Sale {
   @Prop({ type: Number, default: 0 })
   subtotal!: number;
 
-  @Prop({ type: [String], default: [], index: true })
+  @Prop({ ref: 'Scheme', type: [String], default: [], index: true })
   schemeIds!: string[];
 
   @Prop({ type: [String], default: [] })
@@ -290,4 +290,19 @@ SaleSchema.index(
 SaleSchema.index(
   { 'positionHierarchy.positionId': 1, date: 1 },
   { name: 'idx_position_hierarchy_sales_date' },
+);
+
+// List endpoint: equality filter + newest first (page served from the index)
+SaleSchema.index({ vanId: 1, createdAt: -1 });
+SaleSchema.index({ customerId: 1, createdAt: -1 });
+SaleSchema.index({ 'positionHierarchy.employeeId': 1, createdAt: -1 });
+
+// Payment FIFO: a customer's credit sales that still have a balance, oldest first.
+// Partial => only open-credit sales are indexed (small, fast).
+SaleSchema.index(
+  { customerId: 1, date: 1 },
+  {
+    name: 'idx_customer_open_credit',
+    partialFilterExpression: { pendingAmount: { $gt: 0 } },
+  },
 );

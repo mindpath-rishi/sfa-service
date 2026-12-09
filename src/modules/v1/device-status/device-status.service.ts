@@ -68,28 +68,63 @@ export class DeviceStatusService {
     // Store offline periods (idempotent on userId + offlineFrom).
     let offlineMinutesAdded = 0;
     let lastOfflineAt: Date | undefined;
-    for (const period of dto.offlinePeriods ?? []) {
-      const from = new Date(period.from);
-      const to = new Date(period.to);
-      if (!(to > from) || to > new Date(now.getTime() + 60_000)) continue;
-      const durationMinutes =
-        Math.round(((to.getTime() - from.getTime()) / 60_000) * 10) / 10;
-      const result = await this.offlineModel.updateOne(
-        { userId, offlineFrom: from },
-        {
-          $setOnInsert: {
-            userId,
-            workSessionId: dto.workSessionId,
-            offlineFrom: from,
-            offlineTo: to,
-            durationMinutes,
-          },
-        },
-        { upsert: true },
+    // All periods in one unordered bulk upsert (was one round trip each);
+    // upsertedIds tells which periods were new, so minutes are counted once.
+    const periods = (dto.offlinePeriods ?? [])
+      .map((period) => {
+        const from = new Date(period.from);
+        const to = new Date(period.to);
+        const durationMinutes =
+          Math.round(((to.getTime() - from.getTime()) / 60_000) * 10) / 10;
+        return { from, to, durationMinutes };
+      })
+      .filter(
+        ({ from, to }) => to > from && to <= new Date(now.getTime() + 60_000),
+      )
+      // same start twice in one payload: keep the first (as sequential upserts did)
+      .filter(
+        (p, i, all) =>
+          all.findIndex((q) => q.from.getTime() === p.from.getTime()) === i,
       );
-      if (result.upsertedCount && dayKey(from) === today) {
-        offlineMinutesAdded += durationMinutes;
+    if (periods.length) {
+      let upsertedIds: Record<string, unknown> = {};
+      try {
+        const result = await this.offlineModel.bulkWrite(
+          periods.map(({ from, to, durationMinutes }) => ({
+            updateOne: {
+              filter: { userId, offlineFrom: from },
+              update: {
+                $setOnInsert: {
+                  userId,
+                  workSessionId: dto.workSessionId,
+                  offlineFrom: from,
+                  offlineTo: to,
+                  durationMinutes,
+                },
+              },
+              upsert: true,
+            },
+          })),
+          { ordered: false },
+        );
+        upsertedIds = result.upsertedIds ?? {};
+      } catch (error: any) {
+        // A concurrent heartbeat already stored some periods (unique index on
+        // userId + offlineFrom): those are not new. Anything else is real.
+        const writeErrors = [].concat(error?.writeErrors ?? []) as any[];
+        const onlyDuplicates =
+          writeErrors.length > 0 && writeErrors.every((w) => w?.code === 11000);
+        if (!onlyDuplicates) throw error;
+        upsertedIds = error?.result?.upsertedIds ?? {};
       }
+      const inserted = new Set(Object.keys(upsertedIds).map(Number));
+      periods.forEach(({ from, durationMinutes }, i) => {
+        if (inserted.has(i) && dayKey(from) === today) {
+          offlineMinutesAdded += durationMinutes;
+        }
+      });
+    }
+    for (const { from } of periods) {
       if (!lastOfflineAt || from > lastOfflineAt) lastOfflineAt = from;
     }
 

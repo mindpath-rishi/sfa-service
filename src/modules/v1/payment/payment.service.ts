@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -27,6 +28,9 @@ import {
 } from 'src/shared/enums/sale.enums';
 import { Sale } from 'src/core/database/mongo/schema/sale.schema';
 import { InjectModel } from '@nestjs/mongoose';
+
+/** Max customers / vans a name search can expand to. */
+const SEARCH_ID_LIMIT = 1000;
 
 @Injectable()
 export class PaymentService extends MongoRepository<Payment> {
@@ -204,10 +208,51 @@ export class PaymentService extends MongoRepository<Payment> {
     if (employeeId) match.employeeId = employeeId;
     if (customerId) match.customerId = customerId;
 
-    const pipeline: any[] = [
-      { $match: match },
+    /**
+     * 🔍 Search: resolve customer / van names to IDs first, so the payments
+     * query filters on its own indexed fields instead of joining every
+     * payment before matching.
+     */
+    if (searchText) {
+      const regex = new RegExp(escapeRegex(searchText), 'i');
+      const db = this.model.db;
+      const [customerIds, vanIds] = await Promise.all([
+        db
+          .collection('customer_master')
+          .find(
+            { name: regex },
+            { projection: { customerId: 1 }, maxTimeMS: 10_000 },
+          )
+          .limit(SEARCH_ID_LIMIT)
+          .toArray()
+          .then((rows) => rows.map((r: any) => r.customerId)),
+        db
+          .collection('vans')
+          .find(
+            { name: regex },
+            { projection: { vanId: 1 }, maxTimeMS: 10_000 },
+          )
+          .limit(SEARCH_ID_LIMIT)
+          .toArray()
+          .then((rows) => rows.map((r: any) => r.vanId)),
+      ]);
 
-      // 🔗 Customer Lookup
+      match.$and = [
+        ...(match.$and ?? []),
+        {
+          $or: [
+            { paymentId: regex },
+            ...(customerIds.length
+              ? [{ customerId: { $in: customerIds } }]
+              : []),
+            ...(vanIds.length ? [{ vanId: { $in: vanIds } }] : []),
+          ],
+        },
+      ];
+    }
+
+    // 🔗 Joins + derived fields run on the current page only
+    const enrich: any[] = [
       {
         $lookup: {
           from: 'customer_master',
@@ -216,14 +261,7 @@ export class PaymentService extends MongoRepository<Payment> {
           as: 'customer',
         },
       },
-      {
-        $unwind: {
-          path: '$customer',
-          preserveNullAndEmptyArrays: true,
-        },
-      },
-
-      // 🔗 Van Lookup
+      { $unwind: { path: '$customer', preserveNullAndEmptyArrays: true } },
       {
         $lookup: {
           from: 'vans',
@@ -232,14 +270,7 @@ export class PaymentService extends MongoRepository<Payment> {
           as: 'van',
         },
       },
-      {
-        $unwind: {
-          path: '$van',
-          preserveNullAndEmptyArrays: true,
-        },
-      },
-
-      // 🧠 Derived fields
+      { $unwind: { path: '$van', preserveNullAndEmptyArrays: true } },
       {
         $addFields: {
           customerName: '$customer.name',
@@ -248,39 +279,23 @@ export class PaymentService extends MongoRepository<Payment> {
       },
     ];
 
-    // 🔍 Search AFTER lookup
-    if (searchText) {
-      const regex = new RegExp(searchText, 'i');
-
-      pipeline.push({
-        $match: {
-          $or: [
-            { paymentId: regex },
-            { customerName: regex },
-            { vanName: regex },
-          ],
-        },
-      });
-    }
-
-    // 📊 Sorting
-    pipeline.push({ $sort: { createdAt: -1 } });
-
-    const skip = (page - 1) * limit;
-
-    const [data, total] = await Promise.all([
-      this.model.aggregate([...pipeline, { $skip: skip }, { $limit: limit }]),
-      this.model.aggregate([...pipeline, { $count: 'count' }]),
-    ]);
+    const result = await this.aggregatePage(match, {
+      page,
+      limit,
+      sort: { createdAt: -1 },
+      cursor: query.cursor,
+      enrich,
+    });
 
     return {
       statusCode: HttpStatus.OK,
       message: PAYMENT.FETCHED,
-      data,
+      data: result.items,
       meta: {
-        total: total[0]?.count || 0,
+        total: result.meta.total,
         page,
         limit,
+        ...(result.meta.totalIsCapped ? { totalIsCapped: true } : {}),
       },
     };
   }

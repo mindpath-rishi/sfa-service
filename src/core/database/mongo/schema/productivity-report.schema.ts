@@ -28,6 +28,7 @@ export class ProductivityReport {
    * Employee for whom this daily report is prepared.
    */
   @Prop({
+    ref: 'Employee',
     required: true,
     type: String,
     index: true,

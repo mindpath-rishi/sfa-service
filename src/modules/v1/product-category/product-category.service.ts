@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Product Category Service
  * -----------------------
@@ -212,7 +213,7 @@ export class ProductCategoryService
     if (parentId) filter.parentId = parentId;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ categoryId: regex }, { name: regex }];
     }
 

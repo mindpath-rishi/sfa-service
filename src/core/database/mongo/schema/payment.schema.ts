@@ -30,13 +30,13 @@ export class Payment {
    * REFERENCES
    * ====================================================== */
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Customer', type: String, required: true, index: true })
   customerId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Van', type: String, required: true, index: true })
   vanId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Employee', type: String, required: true, index: true })
   employeeId!: string;
 
   /* ======================================================
@@ -110,3 +110,8 @@ PaymentSchema.index(
   { customerId: 1, date: -1 },
   { name: 'idx_customer_payment_date' },
 );
+
+// List endpoint: equality filter + newest first (page served from the index)
+PaymentSchema.index({ vanId: 1, createdAt: -1 });
+PaymentSchema.index({ employeeId: 1, createdAt: -1 });
+PaymentSchema.index({ customerId: 1, createdAt: -1 });

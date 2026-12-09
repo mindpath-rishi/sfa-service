@@ -33,7 +33,7 @@ export class Province {
   provinceId!: string;
 
   // Reference of country
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Country', required: true, type: String })
   countryId!: string;
 
   // Display name of province

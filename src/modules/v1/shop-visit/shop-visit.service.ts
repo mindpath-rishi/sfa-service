@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -421,7 +422,7 @@ export class ShopVisitService extends MongoRepository<ShopVisit> {
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ visitId: regex }];
     }
 
@@ -445,6 +446,7 @@ export class ShopVisitService extends MongoRepository<ShopVisit> {
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: query.cursor,
       lean: true,
     });
 
@@ -564,7 +566,7 @@ export class ShopVisitService extends MongoRepository<ShopVisit> {
         $lookup: {
           from: 'customer_master',
           localField: 'outletId',
-          foreignField: 'outletId',
+          foreignField: 'customerId',
           as: 'outlet',
         },
       },

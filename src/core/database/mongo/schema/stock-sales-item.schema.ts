@@ -24,10 +24,10 @@ export class StockSalesItem {
    * REFERENCES
    * ====================================================== */
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'StockSales', type: String, required: true, index: true })
   stockSalesId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Product', type: String, required: true, index: true })
   productId!: string;
 
   /* ======================================================

@@ -166,11 +166,14 @@ export class VanChangeRequestService extends MongoRepository<VanChangeRequest> {
       request.requestedVanId,
       request.userId,
     );
-    await this.vanService.changeVan({
-      oldVanId: request.currentVanId,
-      employeeId: request.userId,
-      vanId: request.requestedVanId,
-    });
+    await this.vanService.changeVan(
+      {
+        oldVanId: request.currentVanId,
+        employeeId: request.userId,
+        vanId: request.requestedVanId,
+      },
+      { viaChangeRequest: true },
+    );
     await this.workSessionService.updateOne(
       { workSessionId: request.workSessionId },
       {

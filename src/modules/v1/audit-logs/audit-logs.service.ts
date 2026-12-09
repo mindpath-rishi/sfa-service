@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Audit Logs Service
  * ------------------
@@ -58,6 +59,7 @@ export class AuditLogsService extends MongoRepository<AuditLog> {
     to?: string; // ISO date
     page?: number;
     limit?: number;
+    cursor?: string;
   }) {
     const {
       entity,
@@ -83,7 +85,7 @@ export class AuditLogsService extends MongoRepository<AuditLog> {
 
     /* ---------- Text Search (Case-Insensitive) ---------- */
     if (searchText) {
-      const regex = new RegExp(searchText.trim(), 'i');
+      const regex = new RegExp(escapeRegex(searchText.trim()), 'i');
       filter.$or = [
         { entityId: regex },
         { 'performedBy.employeeId': regex },
@@ -102,6 +104,7 @@ export class AuditLogsService extends MongoRepository<AuditLog> {
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: params?.cursor,
       lean: true,
     });
 

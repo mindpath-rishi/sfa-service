@@ -1,3 +1,5 @@
+import { MAX_COUNT } from 'src/core/database/mongo/mongo.repository';
+import { DEFAULT_MAX_TIME_MS } from 'src/core/database/mongo/plugins/query-guard.plugin';
 import { HttpStatus, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import type { Response } from 'express';
@@ -59,21 +61,33 @@ export class SystemLogsService implements OnModuleInit {
     const limit = query.limit ?? 50;
     const filter = this.buildFilter(query);
 
-    const [items, total] = await Promise.all([
+    const [items, counted] = await Promise.all([
       this.collection
-        .find(filter)
+        .find(filter, { maxTimeMS: DEFAULT_MAX_TIME_MS })
         .sort({ time: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .toArray(),
-      this.collection.countDocuments(filter),
+      // capped: exact counts over large log volumes cost seconds per page
+      this.collection.countDocuments(filter, {
+        limit: MAX_COUNT + 1,
+        maxTimeMS: DEFAULT_MAX_TIME_MS,
+      }),
     ]);
+    const totalIsCapped = counted > MAX_COUNT;
+    const total = totalIsCapped ? MAX_COUNT : counted;
 
     return {
       statusCode: HttpStatus.OK,
       message: 'System logs fetched',
       data: items,
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        ...(totalIsCapped ? { totalIsCapped: true } : {}),
+      },
     };
   }
 

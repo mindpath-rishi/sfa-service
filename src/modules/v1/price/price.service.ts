@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -304,7 +305,7 @@ export class PriceService extends MongoRepository<Price> {
     if (effectiveDate) filter.effectiveDate = effectiveDate;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ priceId: regex }];
     }
 
@@ -358,9 +359,7 @@ export class PriceService extends MongoRepository<Price> {
 
   async delete(priceId: string) {
     const existing = await this.findOne({ priceId });
-
     if (!existing) throw new NotFoundException(PRICE.NOT_FOUND);
-
     await this.softDelete({ priceId });
 
     return {

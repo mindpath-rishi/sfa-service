@@ -9,7 +9,13 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
 @Schema({ timestamps: true, collection: 'user_device_status' })
 export class DeviceStatus {
-  @Prop({ required: true, unique: true, index: true, type: String })
+  @Prop({
+    ref: 'Employee',
+    required: true,
+    unique: true,
+    index: true,
+    type: String,
+  })
   userId!: string;
 
   @Prop({ type: String })
@@ -46,7 +52,7 @@ export class DeviceStatus {
   @Prop({ type: String })
   offlineDay?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'WorkSession', type: String })
   workSessionId?: string;
 
   @Prop({ type: String })
@@ -69,10 +75,10 @@ export const DeviceStatusSchema = SchemaFactory.createForClass(DeviceStatus);
 
 @Schema({ timestamps: true, collection: 'user_offline_logs' })
 export class OfflineLog {
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   userId!: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'WorkSession', type: String })
   workSessionId?: string;
 
   @Prop({ required: true, type: Date, index: true })

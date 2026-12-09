@@ -22,19 +22,19 @@ export class InteractionLog {
   @Prop({ required: true, unique: true, index: true })
   interactionId!: string;
 
-  @Prop({ required: true, index: true })
+  @Prop({ ref: 'Customer', required: true, index: true })
   customerId!: string;
 
-  @Prop({ required: true, index: true })
+  @Prop({ ref: 'Employee', required: true, index: true })
   employeeId!: string;
 
-  @Prop({ required: true })
+  @Prop({ ref: 'RouteSession', required: true })
   routeSessionId!: string;
 
-  @Prop({ required: true })
+  @Prop({ ref: 'WorkSession', required: true })
   workSessionId!: string;
 
-  @Prop({ required: true })
+  @Prop({ ref: 'Van', required: true })
   vanId!: string;
 
   @Prop({ type: Object, required: true })
@@ -62,7 +62,7 @@ export class InteractionLog {
   })
   status!: InteractionStatus;
 
-  @Prop()
+  @Prop({ ref: 'ShopVisit' })
   visitId?: string;
 
   @Prop({ type: Date })

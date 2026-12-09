@@ -50,11 +50,11 @@ export class Activity {
   activityId!: string;
 
   // User who performed the activity
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'WorkSession', required: true, type: String })
   workSessionId!: string;
 
   // User who performed the activity
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Employee', required: true, type: String })
   userId!: string;
 
   // User name (for quick reference)
@@ -62,7 +62,7 @@ export class Activity {
   userName!: string;
 
   // User who performed the activity
-  @Prop({ type: String })
+  @Prop({ ref: 'Van', type: String })
   vanId!: string;
 
   // User name (for quick reference)
@@ -117,3 +117,6 @@ export class Activity {
 }
 
 export const ActivitySchema = SchemaFactory.createForClass(Activity);
+
+ActivitySchema.index({ workSessionId: 1, status: 1 });
+ActivitySchema.index({ userId: 1 });

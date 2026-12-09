@@ -14,7 +14,12 @@
  */
 
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, IsNumberString } from 'class-validator';
+import {
+  IsOptional,
+  IsString,
+  IsNumberString,
+  MaxLength,
+} from 'class-validator';
 
 export class AuditLogsQueryDto {
   /**
@@ -121,4 +126,11 @@ export class AuditLogsQueryDto {
   @IsOptional()
   @IsNumberString()
   limit?: number;
+
+  /** Fast deep paging: meta.nextCursor of the previous page */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  cursor?: string;
 }

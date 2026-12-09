@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -125,7 +126,7 @@ export class InventoryTransactionService extends MongoRepository<InventoryTransa
     if (transactionDate) filter.transactionDate = transactionDate;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ transactionId: regex }];
     }
 
@@ -133,6 +134,7 @@ export class InventoryTransactionService extends MongoRepository<InventoryTransa
       page,
       limit,
       sort: { createdAt: -1 },
+      cursor: query.cursor,
       lean: true,
     });
 

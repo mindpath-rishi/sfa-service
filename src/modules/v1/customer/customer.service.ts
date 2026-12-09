@@ -1,3 +1,5 @@
+import { searchTerms } from 'src/core/database/mongo/plugins/search-tokens.plugin';
+import { escapeRegex } from 'src/core/utils/regex.util';
 import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import { Status } from 'src/shared/enums/app.enums';
 import { PositionStatus } from 'src/shared/enums/position.enums';
@@ -173,7 +175,25 @@ export class CustomerService extends MongoRepository<Customer> {
     );
   }
 
-  private buildCustomerFilter(query: CustomerQueryDto) {
+  /**
+   * True once every outlet has search tokens (backfill done). Until then the
+   * old regex search is used so results stay complete. Cached for 5 minutes.
+   */
+  private searchTokensCheck?: { ready: boolean; at: number };
+  private async searchTokensReady(): Promise<boolean> {
+    const now = Date.now();
+    if (this.searchTokensCheck && now - this.searchTokensCheck.at < 300_000) {
+      return this.searchTokensCheck.ready;
+    }
+    const missing = await this.model.collection.findOne(
+      { searchTokens: { $exists: false } },
+      { projection: { _id: 1 }, maxTimeMS: 5_000 },
+    );
+    this.searchTokensCheck = { ready: !missing, at: now };
+    return !missing;
+  }
+
+  private async buildCustomerFilter(query: CustomerQueryDto) {
     const {
       searchText,
       status,
@@ -196,12 +216,21 @@ export class CustomerService extends MongoRepository<Customer> {
     if (outletTypeId) filter.customerTypeId = outletTypeId;
     if (marketId) filter.marketId = marketId;
     if (provinceId) filter.provinceId = provinceId;
-    if (ownerName) filter.ownerName = new RegExp(ownerName, 'i');
-    if (phoneNumber) filter.phoneNumber = new RegExp(phoneNumber, 'i');
-    if (outletName) filter.name = new RegExp(outletName, 'i');
+    // Indexed search: every typed word must start a word of the outlet
+    // (name / owner / ID / phone / codes). Field regexes below then narrow it.
+    const useTokens = await this.searchTokensReady();
+    const terms = useTokens
+      ? searchTerms([searchText, outletName, ownerName, phoneNumber].join(' '))
+      : [];
+    if (terms.length) filter.searchTokens = { $all: terms };
+
+    if (ownerName) filter.ownerName = new RegExp(escapeRegex(ownerName), 'i');
+    if (phoneNumber)
+      filter.phoneNumber = new RegExp(escapeRegex(phoneNumber), 'i');
+    if (outletName) filter.name = new RegExp(escapeRegex(outletName), 'i');
 
     if (address) {
-      const regex = new RegExp(address, 'i');
+      const regex = new RegExp(escapeRegex(address), 'i');
       filter.$or = [
         ...(Array.isArray(filter.$or) ? filter.$or : []),
         { 'address.line1': regex },
@@ -209,8 +238,8 @@ export class CustomerService extends MongoRepository<Customer> {
       ];
     }
 
-    if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+    if (searchText && !terms.length) {
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [
         ...(Array.isArray(filter.$or) ? filter.$or : []),
         { customerId: regex },
@@ -729,10 +758,11 @@ export class CustomerService extends MongoRepository<Customer> {
   async findAll(query: CustomerQueryDto) {
     const { page = 1, limit = 20 } = query;
 
-    const result = await this.paginate(this.buildCustomerFilter(query), {
+    const result = await this.paginate(await this.buildCustomerFilter(query), {
       page,
       limit,
       sort: this.getCustomerSort(query),
+      cursor: query.cursor,
       lean: true,
     });
 
@@ -790,9 +820,12 @@ export class CustomerService extends MongoRepository<Customer> {
     query: CustomerQueryDto & { fileType?: 'excel' | 'pdf'; columns?: string },
   ) {
     const columns = this.getExportColumns(query.columns);
-    const customers = await this.findLean(this.buildCustomerFilter(query), {
-      sort: this.getCustomerSort(query),
-    });
+    const customers = await this.findLean(
+      await this.buildCustomerFilter(query),
+      {
+        sort: this.getCustomerSort(query),
+      },
+    );
     const exportRows = customers.map((customer: any) => {
       const values: Record<string, string> = {
         primary: customer.name || '',

@@ -11,19 +11,19 @@ export class OutletVerification {
   @Prop({ required: true, unique: true, index: true, type: String })
   outletVerificationId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Customer', required: true, index: true, type: String })
   customerId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   requestedByEmployeeId!: string;
 
   @Prop({ type: String })
   requestedByEmployeeName?: string;
 
-  @Prop({ type: String, index: true })
+  @Prop({ ref: 'Employee', type: String, index: true })
   assignedReviewerId?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'Employee', type: String })
   reviewedByEmployeeId?: string;
 
   @Prop({ type: Date })

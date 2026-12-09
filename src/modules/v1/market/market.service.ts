@@ -141,7 +141,7 @@ export class MarketService
     if (provinceId) filter.provinceId = provinceId;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ marketId: regex }, { name: regex }];
     }
 

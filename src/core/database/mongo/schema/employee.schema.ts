@@ -84,7 +84,7 @@ export class Employee {
   })
   email?: string;
 
-  @Prop({ required: false, type: String })
+  @Prop({ ref: 'Media', required: false, type: String })
   profileImageMediaId?: string;
 
   @Prop({ required: false, type: String })
@@ -95,7 +95,7 @@ export class Employee {
    * ====================================================== */
 
   // Per Day Value mapping (ExpenseRate.rateId); unset → default rate
-  @Prop({ required: false, type: String, index: true })
+  @Prop({ ref: 'ExpenseRate', required: false, type: String, index: true })
   expenseRateId?: string;
 
   /* ======================================================

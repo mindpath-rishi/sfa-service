@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -77,6 +78,7 @@ export class RouteCustomerMappingService extends MongoRepository<RouteCustomerMa
       limit = 20,
       routeId,
       customerId,
+      customerIds,
     } = query;
 
     const filter: FilterQuery<RouteCustomerMapping> = {};
@@ -84,12 +86,23 @@ export class RouteCustomerMappingService extends MongoRepository<RouteCustomerMa
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ mappingId: regex }];
     }
 
     if (routeId) filter.routeId = routeId;
     if (customerId) filter.customerId = customerId;
+    if (customerIds) {
+      const ids = [
+        ...new Set(
+          customerIds
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ].slice(0, 500);
+      if (ids.length) filter.customerId = { $in: ids };
+    }
 
     const result = await this.paginate(filter, {
       page,

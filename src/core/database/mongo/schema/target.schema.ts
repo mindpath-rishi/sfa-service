@@ -23,7 +23,7 @@ export class Target {
    * ====================================================== */
 
   // User reference
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Employee', required: true, type: String })
   userId!: string;
 
   // User name snapshot
@@ -35,7 +35,7 @@ export class Target {
    * ====================================================== */
 
   // Parent category reference
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'ProductCategory', required: true, type: String })
   parentCategoryId!: string;
 
   // Parent category name snapshot
@@ -43,7 +43,7 @@ export class Target {
   parentCategory!: string;
 
   // Child category reference (legacy: targets are now set per parent category only)
-  @Prop({ type: String })
+  @Prop({ ref: 'ProductCategory', type: String })
   categoryId?: string;
 
   // Child category name snapshot (legacy)

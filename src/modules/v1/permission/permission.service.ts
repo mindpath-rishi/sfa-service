@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Permission Service
  * ------------------
@@ -52,10 +53,15 @@ export class PermissionService extends MongoRepository<Permission> {
 
     if (searchText?.trim()) {
       filter.$or = [
-        { name: { $regex: searchText.trim(), $options: 'i' } },
-        { code: { $regex: searchText.trim(), $options: 'i' } },
-        { module: { $regex: searchText.trim(), $options: 'i' } },
-        { description: { $regex: searchText.trim(), $options: 'i' } },
+        { name: { $regex: escapeRegex(searchText.trim()), $options: 'i' } },
+        { code: { $regex: escapeRegex(searchText.trim()), $options: 'i' } },
+        { module: { $regex: escapeRegex(searchText.trim()), $options: 'i' } },
+        {
+          description: {
+            $regex: escapeRegex(searchText.trim()),
+            $options: 'i',
+          },
+        },
       ];
     }
 

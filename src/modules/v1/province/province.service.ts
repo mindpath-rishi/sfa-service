@@ -100,7 +100,7 @@ export class ProvinceService extends MongoRepository<Province> {
     if (status) filter.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ provinceId: regex }, { name: regex }];
     }
 

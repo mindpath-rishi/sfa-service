@@ -9,16 +9,16 @@ export class StockCountItem {
    * REFERENCES
    * ====================================================== */
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'StockCount', type: String, required: true, index: true })
   stockCountId!: string;
 
-  @Prop({ type: String, required: true, index: true })
+  @Prop({ ref: 'Product', type: String, required: true, index: true })
   productId!: string;
 
   @Prop({ type: String })
   productName?: string; // 🔥 denormalized (faster UI)
 
-  @Prop({ type: String, index: true })
+  @Prop({ ref: 'Van', type: String, index: true })
   vanId?: string;
 
   /* ======================================================

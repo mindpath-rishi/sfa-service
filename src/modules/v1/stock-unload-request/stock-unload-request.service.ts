@@ -143,7 +143,16 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
   }
 
   async findAll(query: StockUnloadRequestQueryDto) {
-    const { page = 1, limit = 20, searchText, ...requestedFilters } = query;
+    const {
+      page = 1,
+      limit = 20,
+      searchText,
+      startDate,
+      endDate,
+      minValue,
+      maxValue,
+      ...requestedFilters
+    } = query;
     const ctx = RequestContextStore.getStore();
 
     const isAdmin = String(ctx?.roleId || '')
@@ -157,13 +166,39 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
       filter.managerId = ctx?.userId;
     }
 
+    if (startDate || endDate) {
+      filter.createdAt = {};
+      if (startDate) {
+        const from = new Date(startDate);
+        from.setHours(0, 0, 0, 0);
+        filter.createdAt.$gte = from;
+      }
+      if (endDate) {
+        const to = new Date(endDate);
+        to.setHours(23, 59, 59, 999);
+        filter.createdAt.$lte = to;
+      }
+    }
+
+    if (minValue != null || maxValue != null) {
+      filter.totalValue = {};
+      if (minValue != null) filter.totalValue.$gte = minValue;
+      if (maxValue != null) filter.totalValue.$lte = maxValue;
+    }
+
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(
+        searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        'i',
+      );
       filter.$or = [
         { unloadRequestId: regex },
+        { workSessionId: regex },
         { employeeId: regex },
         { employeeName: regex },
         { vanId: regex },
+        { rejectionReason: regex },
+        { approvalRemarks: regex },
       ];
     }
 

@@ -1,3 +1,9 @@
+import {
+  assertNotOnActiveDay,
+  changedFields,
+  assertRoutesNotSelectedOnVan,
+} from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Van Service
  * -----------
@@ -528,7 +534,7 @@ export class VanService extends MongoRepository<Van> {
     }
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [
         { vanId: regex },
         { name: regex },
@@ -1305,6 +1311,46 @@ export class VanService extends MongoRepository<Van> {
         throw new NotFoundException(VAN.NOT_FOUND);
       }
 
+      // Day-started lock (categories and driver may change mid-day):
+      // - status of a van out on its day is frozen
+      // - the route the user selected today can't be removed / changed
+      const currentVan = existing.toObject
+        ? existing.toObject()
+        : (existing as any);
+      if (changedFields(dto as any, currentVan, ['status']).length) {
+        await assertNotOnActiveDay(
+          this.model.db,
+          { vanIds: [vanId] },
+          `change status of van ${vanId}`,
+          session,
+        );
+      }
+      if (dto.associatedRoutes !== undefined) {
+        const entriesFor = (routes: any[] | undefined, routeId: string) =>
+          (routes ?? []).filter((r) => String(r?.routeId) === routeId);
+        const touchedRouteIds = [
+          ...new Set<string>(
+            (currentVan.associatedRoutes ?? []).map((r: any) =>
+              String(r?.routeId),
+            ),
+          ),
+        ].filter(
+          (routeId) =>
+            changedFields(
+              { r: entriesFor(dto.associatedRoutes as any[], routeId) },
+              { r: entriesFor(currentVan.associatedRoutes, routeId) },
+              ['r'],
+            ).length > 0,
+        );
+        await assertRoutesNotSelectedOnVan(
+          this.model.db,
+          vanId,
+          touchedRouteIds,
+          `change or remove the selected route on van ${vanId}`,
+          session,
+        );
+      }
+
       if (dto.vanNumber && dto.vanNumber !== existing.vanNumber) {
         const duplicate = await this.findOne(
           { vanNumber: dto.vanNumber },
@@ -1487,6 +1533,12 @@ export class VanService extends MongoRepository<Van> {
         throw new NotFoundException(VAN.NOT_FOUND);
       }
 
+      await assertNotOnActiveDay(
+        this.model.db,
+        { vanIds: [vanId] },
+        `delete van ${vanId}`,
+        session,
+      );
       await this.softDelete({ vanId }, { session });
       await this.model.updateOne(
         { vanId },
@@ -1674,7 +1726,11 @@ export class VanService extends MongoRepository<Van> {
     };
   }
 
-  async changeVan(dto: ChangeVanDto) {
+  async changeVan(
+    dto: ChangeVanDto,
+    /** set by an approved van change request: the sanctioned mid-day path */
+    options?: { viaChangeRequest?: boolean },
+  ) {
     const { oldVanId, vanId, employeeId } = dto;
 
     if (oldVanId === vanId) {
@@ -1682,6 +1738,13 @@ export class VanService extends MongoRepository<Van> {
     }
 
     await this.validateVanChangeOption(vanId, employeeId);
+    if (!options?.viaChangeRequest) {
+      await assertNotOnActiveDay(
+        this.model.db,
+        { employeeIds: [employeeId], vanIds: [oldVanId, vanId] },
+        `change van of employee ${employeeId}`,
+      );
+    }
 
     await this.withTransaction(async (session) => {
       const employee = await this.employeeModel

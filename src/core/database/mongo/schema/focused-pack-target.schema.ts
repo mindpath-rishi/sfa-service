@@ -5,13 +5,13 @@ export type FocusedPackTargetDocument = HydratedDocument<FocusedPackTarget>;
 
 @Schema({ collection: 'focused_pack_targets', timestamps: true })
 export class FocusedPackTarget {
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'Employee', required: true, type: String, index: true })
   userId!: string;
 
   @Prop({ type: String })
   userName?: string;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'Product', required: true, type: String, index: true })
   productId!: string;
 
   @Prop({ required: true, type: String })

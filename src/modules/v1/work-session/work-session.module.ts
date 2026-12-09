@@ -7,6 +7,7 @@ import {
 } from 'src/core/database/mongo/schema/work-session.schema';
 import { WorkSessionController } from './work-session.controller';
 import { WorkSessionService } from './work-session.service';
+import { DayCloseScheduler } from './day-close.scheduler';
 import { ActivityModule } from '../activity/activity.module';
 import { RouteSessionModule } from '../route-session/route-session.module';
 import { StockCountModule } from '../stock-count/stock-count.module';
@@ -29,7 +30,7 @@ import { StockUnloadRequestModule } from '../stock-unload-request/stock-unload-r
     StockUnloadRequestModule,
   ],
   controllers: [WorkSessionController],
-  providers: [WorkSessionService],
+  providers: [WorkSessionService, DayCloseScheduler],
   exports: [WorkSessionService],
 })
 export class WorkSessionModule {}

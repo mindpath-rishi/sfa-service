@@ -49,19 +49,19 @@ export class ShopVisit {
    * RELATIONSHIP
    * ====================================================== */
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'RouteSession', required: true, type: String })
   routeSessionId!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'WorkSession', required: true, type: String })
   workSessionId!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Employee', required: true, type: String })
   employeeId!: string;
 
   @Prop({ type: String })
   employeeName!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Van', required: true, type: String })
   vanId!: string;
 
   @Prop({ type: String })
@@ -71,7 +71,7 @@ export class ShopVisit {
    * SHOP DETAILS
    * ====================================================== */
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Customer', required: true, type: String })
   outletId!: string;
 
   @Prop({ type: String })
@@ -104,7 +104,7 @@ export class ShopVisit {
   @Prop({ type: Object })
   checkOutLocation?: LocationPoint;
 
-  @Prop({ index: true })
+  @Prop({ ref: 'InteractionLog', index: true })
   interactionId?: string;
 
   @Prop({ type: Object })
@@ -158,3 +158,5 @@ ShopVisitSchema.index(
     },
   },
 );
+
+ShopVisitSchema.index({ outletId: 1, status: 1 });

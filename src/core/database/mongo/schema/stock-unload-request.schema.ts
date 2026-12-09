@@ -6,7 +6,7 @@ export type StockUnloadRequestDocument = HydratedDocument<StockUnloadRequest>;
 
 @Schema({ _id: false })
 export class StockUnloadRequestItem {
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Product', required: true, type: String })
   productId!: string;
 
   @Prop({ type: String })
@@ -37,19 +37,25 @@ export class StockUnloadRequest {
   @Prop({ required: true, unique: true, index: true, type: String })
   unloadRequestId!: string;
 
-  @Prop({ required: true, unique: true, index: true, type: String })
+  @Prop({
+    ref: 'WorkSession',
+    required: true,
+    unique: true,
+    index: true,
+    type: String,
+  })
   workSessionId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Van', required: true, index: true, type: String })
   vanId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   employeeId!: string;
 
   @Prop({ type: String })
   employeeName?: string;
 
-  @Prop({ type: String, index: true })
+  @Prop({ ref: 'Employee', type: String, index: true })
   managerId?: string;
 
   @Prop({ type: String })

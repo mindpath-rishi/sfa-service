@@ -5,4 +5,5 @@ export const WORK_SESSION = {
   DELETED: 'WorkSession deleted successfully',
   NOT_FOUND: 'WorkSession not found',
   DUPLICATE: 'WorkSession already exists',
+  AUTO_CLOSED: 'Open days auto-closed',
 };

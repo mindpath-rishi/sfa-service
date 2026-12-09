@@ -9,13 +9,15 @@ describe('ExpenseController', () => {
     create,
   } as unknown as ExpenseService);
 
-  it('preview takes no input', async () => {
-    await controller.preview();
-    expect(preview).toHaveBeenCalledWith();
+  it('preview passes the selected cycle', async () => {
+    await controller.preview({ weekStart: '2026-11-23' });
+    expect(preview).toHaveBeenCalledWith({ weekStart: '2026-11-23' });
   });
 
-  it('create takes no body', async () => {
-    await controller.create();
-    expect(create).toHaveBeenCalledWith();
+  it('create passes the selected cycle (empty body → current week)', async () => {
+    await controller.create({ weekStart: '2026-11-23' });
+    expect(create).toHaveBeenCalledWith({ weekStart: '2026-11-23' });
+    await controller.create(undefined as never);
+    expect(create).toHaveBeenLastCalledWith({});
   });
 });

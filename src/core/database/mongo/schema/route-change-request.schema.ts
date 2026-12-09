@@ -11,28 +11,28 @@ export class RouteChangeRequest {
   @Prop({ required: true, unique: true, index: true, type: String })
   routeChangeRequestId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'WorkSession', required: true, index: true, type: String })
   workSessionId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   userId!: string;
 
   @Prop({ type: String })
   userName?: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   managerId!: string;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Route', required: true, type: String })
   currentRouteId!: string;
 
   @Prop({ type: String })
   currentRouteName?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'RouteSession', type: String })
   currentRouteSessionId?: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Route', required: true, index: true, type: String })
   requestedRouteId!: string;
 
   @Prop({ type: String })
@@ -41,13 +41,13 @@ export class RouteChangeRequest {
   @Prop({ required: true, type: Number, min: 0 })
   totalShops!: number;
 
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Van', required: true, type: String })
   vanId!: string;
 
   @Prop({ type: String })
   vanName?: string;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'CustomerCategory', type: String })
   customerCategoryId?: string;
 
   @Prop({ type: String, maxlength: 500 })
@@ -62,7 +62,7 @@ export class RouteChangeRequest {
   })
   status!: RouteChangeRequestStatus;
 
-  @Prop({ type: String })
+  @Prop({ ref: 'RouteSession', type: String })
   approvedRouteSessionId?: string;
 
   @Prop({ type: String })

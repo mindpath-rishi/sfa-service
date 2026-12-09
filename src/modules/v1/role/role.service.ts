@@ -1,3 +1,8 @@
+import {
+  assertNotOnActiveDay,
+  changedFields,
+} from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 /**
  * Role Service
  * ------------
@@ -56,7 +61,7 @@ export class RoleService extends MongoRepository<Role> {
     }
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [
         { roleId: regex },
         { name: regex },
@@ -339,9 +344,10 @@ export class RoleService extends MongoRepository<Role> {
       if (session) childrenQuery.session(session);
       const children = await childrenQuery;
 
-      for (const child of children) {
-        await this.model.updateOne(
-          { roleId: (child as any).roleId },
+      // All siblings get the same path: one write per level, not per child.
+      if (children.length) {
+        await this.model.updateMany(
+          { roleId: { $in: children.map((c: any) => c.roleId) } },
           {
             $set: {
               hierarchyPath: childHierarchyPath,
@@ -350,6 +356,9 @@ export class RoleService extends MongoRepository<Role> {
           },
           { session },
         );
+      }
+
+      for (const child of children) {
         queue.push({
           roleId: (child as any).roleId,
           hierarchyPath: childHierarchyPath,
@@ -567,6 +576,21 @@ export class RoleService extends MongoRepository<Role> {
           throw new NotFoundException(ROLE.NOT_FOUND);
         }
 
+        // Day-started lock: a role held by someone on an active day is frozen.
+        const lockedRoleChanges = changedFields(
+          dto as any,
+          existing as any,
+          Object.keys(dto ?? {}).filter((k) => k !== 'description'),
+        );
+        if (lockedRoleChanges.length) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            { employeeIds: await this.employeesHoldingRole(roleId, session) },
+            `change ${lockedRoleChanges.join(', ')} of role ${roleId}`,
+            session,
+          );
+        }
+
         const update: any = { ...dto };
 
         if (dto.name) {
@@ -629,7 +653,27 @@ export class RoleService extends MongoRepository<Role> {
    * Notes:
    * - Role data is retained for audit purposes
    */
+  /** Employees currently assigned to positions with this role. */
+  private async employeesHoldingRole(
+    roleId: string,
+    session?: ClientSession,
+  ): Promise<string[]> {
+    const ids = await this.model.db
+      .collection('position_master')
+      .distinct(
+        'employeeId',
+        { roleId, isDeleted: { $ne: true } },
+        session ? { session } : {},
+      );
+    return ids.filter(Boolean).map(String);
+  }
+
   async delete(roleId: string) {
+    await assertNotOnActiveDay(
+      this.model.db,
+      { employeeIds: await this.employeesHoldingRole(roleId) },
+      `delete role ${roleId}`,
+    );
     const role = await this.softDelete({ roleId });
 
     if (!role) {

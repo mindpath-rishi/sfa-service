@@ -32,7 +32,7 @@ export class VanDailyStock {
   @Prop({ required: true, unique: true, index: true, type: String })
   vanDailyStockId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'WorkSession', required: true, index: true, type: String })
   workSessionId!: string;
 
   /* ======================================================
@@ -46,13 +46,13 @@ export class VanDailyStock {
    * VAN, EMPLOYEE & PRODUCT REFERENCES
    * ====================================================== */
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Employee', required: true, index: true, type: String })
   employeeId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Van', required: true, index: true, type: String })
   vanId!: string;
 
-  @Prop({ required: true, index: true, type: String })
+  @Prop({ ref: 'Product', required: true, index: true, type: String })
   productId!: string;
 
   @Prop({ type: Number, required: true })
@@ -137,3 +137,6 @@ VanDailyStockSchema.index(
   { date: 1, vanId: 1, productId: 1, workSessionId: 1 },
   { unique: true, name: 'unique_van_daily_stock' },
 );
+
+// Sale / topup hot path: one van's rows for a set of products on a given day
+VanDailyStockSchema.index({ vanId: 1, productId: 1, date: -1 });

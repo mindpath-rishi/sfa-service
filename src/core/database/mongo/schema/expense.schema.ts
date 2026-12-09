@@ -1,12 +1,12 @@
 /**
  * Expense Request Collection
  * --------------------------
- * Purpose : Weekly expense requests (Mon–Sat cycle)
+ * Purpose : Weekly expense requests (Mon–Sat cycle, chosen as month + week)
  * Used by : APP (request) / ADMIN (approval) / ERP (export)
  *
  * Contains:
  * - Employee identity (man number, name, tag)
- * - Date range (from date → Saturday)
+ * - Date range (full cycle: Monday → Saturday)
  * - Cycle calculation (days, adjusted days, payable days)
  * - Amounts (per day value, withdrawal charges, total)
  * - Remarks (routes worked in the range, from route sessions)
@@ -37,7 +37,7 @@ export class Expense {
   expenseId!: string;
 
   // Employee ID (login user)
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ ref: 'Employee', required: true, type: String, index: true })
   userId!: string;
 
   // ERP: Man Number
@@ -53,7 +53,7 @@ export class Expense {
   expenseTag!: string;
 
   // ExpenseRate.rateId applied
-  @Prop({ type: String })
+  @Prop({ ref: 'ExpenseRate', type: String })
   expenseRateId?: string;
 
   @Prop({ type: String, enum: ExpenseOption, required: true })
@@ -70,6 +70,14 @@ export class Expense {
   // Monday of the request week (one request per employee per week)
   @Prop({ required: true, type: Date, index: true })
   weekStart!: Date;
+
+  // Month the cycle belongs to (month of its Monday), e.g. 2026-12
+  @Prop({ type: String })
+  cycleMonth?: string;
+
+  // Week number of the cycle within cycleMonth (1-based)
+  @Prop({ type: Number, min: 1 })
+  cycleWeek?: number;
 
   // ERP: From Date
   @Prop({ required: true, type: Date })
@@ -100,7 +108,7 @@ export class Expense {
   adjustedDates!: Date[];
 
   // Previous cycle reference used for adjustment
-  @Prop({ type: String })
+  @Prop({ ref: 'Expense', type: String })
   previousExpenseId?: string;
 
   // ERP: Payable days
@@ -131,7 +139,7 @@ export class Expense {
    * REMARKS
    * ====================================================== */
 
-  @Prop({ type: [String], default: [] })
+  @Prop({ ref: 'Route', type: [String], default: [] })
   routeIds!: string[];
 
   // ERP: Remarks (concatenated route names)

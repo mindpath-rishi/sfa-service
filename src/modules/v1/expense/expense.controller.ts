@@ -2,7 +2,7 @@
  * Expense Controller
  * ------------------
  * Purpose : Expense request automation (weekly Mon–Sat cycle)
- * Used by : MOBILE (request) / ADMIN PANEL (approval, config) / ERP (export)
+ * Used by : MOBILE (request, manager approval) / ADMIN PANEL (approval, config) / ERP (export)
  */
 
 import {
@@ -39,6 +39,9 @@ import {
   AssignEmployeeRateDto,
   CreateExpenseRateDto,
   EmployeeRateQueryDto,
+  ExpenseCycleDto,
+  ExpenseCycleQueryDto,
+  ExpenseDecisionDto,
   ExpenseQueryDto,
   ReplaceWithdrawalChargesDto,
   UpdateExpenseRateDto,
@@ -56,17 +59,26 @@ export class ExpenseController {
 
   /* ================= APP ================= */
 
+  @Get('cycles')
+  @ApiOperation({
+    summary: 'Cycles (Week 1, 2 …) of a month still open for a request',
+  })
+  async getCycles(@Query() query: ExpenseCycleQueryDto) {
+    return this.service.getCycles(query);
+  }
+
   @Get('preview')
-  @ApiOperation({ summary: 'Preview current-week expense request (no save)' })
-  async preview() {
-    return this.service.preview();
+  @ApiOperation({ summary: 'Preview the expense request of a cycle (no save)' })
+  async preview(@Query() query: ExpenseCycleDto) {
+    return this.service.preview(query);
   }
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Raise current-week expense request' })
-  async create() {
-    return this.service.create();
+  @ApiOperation({ summary: 'Raise the expense request of a cycle' })
+  @ApiBody({ type: ExpenseCycleDto, required: false })
+  async create(@Body() dto: ExpenseCycleDto) {
+    return this.service.create(dto ?? {});
   }
 
   @Get('me')
@@ -81,6 +93,46 @@ export class ExpenseController {
   @ApiParam({ name: 'expenseId' })
   async findMineById(@Param('expenseId') expenseId: string) {
     return this.service.findMineById(expenseId);
+  }
+
+  /* ================= MANAGER (APP) ================= */
+
+  @Get('team')
+  @ApiOperation({ summary: 'Expense requests of my team' })
+  async findTeam(@Query() query: ExpenseQueryDto) {
+    return this.service.findTeam(query);
+  }
+
+  @Get('team/:expenseId')
+  @ApiOperation({ summary: 'One expense request of my team' })
+  @ApiNotFoundResponse()
+  @ApiParam({ name: 'expenseId' })
+  async findTeamById(@Param('expenseId') expenseId: string) {
+    return this.service.findTeamById(expenseId);
+  }
+
+  @Patch('team/:expenseId/approve')
+  @ApiOperation({ summary: 'Approve a pending request of my team' })
+  @ApiParam({ name: 'expenseId' })
+  @ApiBody({ type: ExpenseDecisionDto, required: false })
+  async approveTeam(
+    @Param('expenseId') expenseId: string,
+    @Body() dto: ExpenseDecisionDto,
+  ) {
+    return this.service.approveTeam(expenseId, dto ?? {});
+  }
+
+  @Patch('team/:expenseId/reject')
+  @ApiOperation({
+    summary: 'Reject a pending request of my team (reason required)',
+  })
+  @ApiParam({ name: 'expenseId' })
+  @ApiBody({ type: ExpenseDecisionDto })
+  async rejectTeam(
+    @Param('expenseId') expenseId: string,
+    @Body() dto: ExpenseDecisionDto,
+  ) {
+    return this.service.rejectTeam(expenseId, dto ?? {});
   }
 
   /* ================= REFERENCE TABLES ================= */

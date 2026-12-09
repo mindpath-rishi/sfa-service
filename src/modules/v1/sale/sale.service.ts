@@ -610,17 +610,56 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
          * INVENTORY DEDUCTION + TRANSACTION LOG
          * ====================================================== */
 
+        /*
+         * Batch-load this van's inventory rows and today's daily-stock rows for
+         * every product touched (sold + free goods) in 2 queries, instead of 2
+         * queries per line item. Quantities are decremented in memory as rows
+         * are used, so a product appearing more than once is still checked
+         * against its remaining stock.
+         */
+        const freeGoods = collectFreeGoods(items, groupSchemes);
+        const stockProductIds = [
+          ...new Set([
+            ...processedItems.map((i) => i.productId),
+            ...freeGoods.map((g) => g.productId),
+          ]),
+        ];
+        const stockDayStart = new Date();
+        stockDayStart.setHours(0, 0, 0, 0);
+        const stockDayEnd = new Date(stockDayStart);
+        stockDayEnd.setHours(23, 59, 59, 999);
+
+        const inventoryByProduct = new Map<string, any>();
+        for (const row of await this.inventoryService.findLean(
+          {
+            productId: { $in: stockProductIds },
+            vanId: doc.vanId,
+            status: VanInventoryStatus.ACTIVE,
+          },
+          { session },
+        )) {
+          const key = String((row as any).productId);
+          if (!inventoryByProduct.has(key)) inventoryByProduct.set(key, row);
+        }
+
+        const dailyStockByProduct = new Map<string, any>();
+        for (const row of await this.vanDailyStockService.findLean(
+          {
+            productId: { $in: stockProductIds },
+            vanId: doc.vanId,
+            date: { $gte: stockDayStart, $lte: stockDayEnd },
+          },
+          { session, sort: { createdAt: -1 } },
+        )) {
+          // newest first: keep the first row per product (as findOne did)
+          const key = String((row as any).productId);
+          if (!dailyStockByProduct.has(key)) dailyStockByProduct.set(key, row);
+        }
+
         for (const item of processedItems) {
           const { productId, quantity, caseQty, pieceQty } = item;
 
-          const inventory = await this.inventoryService.findOne(
-            {
-              productId,
-              vanId: doc.vanId,
-              status: VanInventoryStatus.ACTIVE,
-            },
-            { session },
-          );
+          const inventory = inventoryByProduct.get(String(productId));
 
           if (!inventory) {
             throw new BadRequestException(
@@ -643,19 +682,9 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             },
             { session },
           );
+          inventory.quantity -= quantity;
 
-          const stockDayStart = new Date();
-          stockDayStart.setHours(0, 0, 0, 0);
-          const stockDayEnd = new Date(stockDayStart);
-          stockDayEnd.setHours(23, 59, 59, 999);
-          const currentDailyStock = await this.vanDailyStockService.findOne(
-            {
-              productId: inventory.productId,
-              vanId: inventory.vanId,
-              date: { $gte: stockDayStart, $lte: stockDayEnd },
-            },
-            { session, sort: { createdAt: -1 } },
-          );
+          const currentDailyStock = dailyStockByProduct.get(String(productId));
 
           if (!currentDailyStock) {
             throw new BadRequestException(
@@ -700,15 +729,8 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
          * FREE GOODS DEDUCTION (scheme free SKUs, price 0)
          * ====================================================== */
 
-        for (const good of collectFreeGoods(items, groupSchemes)) {
-          const inventory = await this.inventoryService.findOne(
-            {
-              productId: good.productId,
-              vanId: doc.vanId,
-              status: VanInventoryStatus.ACTIVE,
-            },
-            { session },
-          );
+        for (const good of freeGoods) {
+          const inventory = inventoryByProduct.get(String(good.productId));
           const label = good.productName || good.productId;
           if (!inventory) {
             throw new BadRequestException(
@@ -716,17 +738,8 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             );
           }
 
-          const freeDayStart = new Date();
-          freeDayStart.setHours(0, 0, 0, 0);
-          const freeDayEnd = new Date(freeDayStart);
-          freeDayEnd.setHours(23, 59, 59, 999);
-          const freeDailyStock = await this.vanDailyStockService.findOne(
-            {
-              productId: good.productId,
-              vanId: doc.vanId,
-              date: { $gte: freeDayStart, $lte: freeDayEnd },
-            },
-            { session, sort: { createdAt: -1 } },
+          const freeDailyStock = dailyStockByProduct.get(
+            String(good.productId),
           );
           if (!freeDailyStock) {
             throw new BadRequestException(
@@ -750,6 +763,7 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             { $inc: { quantity: -freePieces } },
             { session },
           );
+          inventory.quantity -= freePieces;
           await this.vanDailyStockService.updateById(
             freeDailyStock._id.toString(),
             { $inc: { outQty: freePieces, closingQty: -freePieces } },
@@ -967,35 +981,19 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
       ];
     }
 
-    const pageNumber = Number(page);
-    const limitNumber = Number(limit);
-    const skip = (pageNumber - 1) * limitNumber;
-
-    const pipeline: any[] = [
-      { $match: match },
-      { $sort: { createdAt: -1 } },
-      {
-        $facet: {
-          items: [{ $skip: skip }, { $limit: limitNumber }],
-          meta: [{ $count: 'total' }],
-        },
-      },
-    ];
-
-    const [result] = await this.model.aggregate(pipeline);
-
-    const total = result?.meta?.[0]?.total ?? 0;
+    // Index-backed page + capped count (a $facet count walks every match).
+    const result = await this.aggregatePage(match, {
+      page: Number(page),
+      limit: Number(limit),
+      sort: { createdAt: -1 },
+      cursor: query.cursor,
+    });
 
     return {
       statusCode: HttpStatus.OK,
       message: SALE.FETCHED,
-      data: result?.items ?? [],
-      meta: {
-        total,
-        page: pageNumber,
-        limit: limitNumber,
-        totalPages: Math.ceil(total / limitNumber),
-      },
+      data: result.items,
+      meta: result.meta,
     };
   }
 

@@ -24,13 +24,13 @@ export class Position {
   @Prop({ ref: 'ProductCategory', index: true, type: [String] })
   parentCategoryId?: string[];
 
-  @Prop({ required: true, ref: 'country_master', index: true, type: String })
+  @Prop({ required: true, ref: 'Country', index: true, type: String })
   countryId!: string;
 
-  @Prop({ required: false, ref: 'province_master', index: true, type: String })
+  @Prop({ required: false, ref: 'Province', index: true, type: String })
   provinceId?: string;
 
-  @Prop({ required: false, ref: 'market_master', index: true, type: String })
+  @Prop({ required: false, ref: 'Market', index: true, type: String })
   marketId?: string;
 
   /** Application role granted to the employee assigned to this position. */

@@ -8,8 +8,13 @@ export const EXPENSE = {
   DUPLICATE: 'Expense request already raised for this week',
   PREVIOUS_PENDING:
     'Previous expense request is still pending approval. Raise a new request after it is approved or rejected.',
-  WINDOW_CLOSED:
-    'Expense request window is closed. Requests can be raised Monday to Saturday.',
+  CYCLES_FETCHED: 'Expense cycles fetched successfully',
+  INVALID_CYCLE: 'weekStart must be the Monday of an expense cycle',
+  FUTURE_CYCLE: 'Expense can not be raised for a future cycle',
+  NOT_YOUR_TEAM: 'You can only act on expense requests of your team',
+  REJECT_REASON_REQUIRED: 'Please give a reason for rejecting',
+  APPROVED: 'Expense request approved',
+  REJECTED: 'Expense request rejected',
   EMPLOYEE_NOT_FOUND: 'Employee not found',
   RATE_NOT_CONFIGURED:
     'Per day value is not mapped to this employee and no default is set',

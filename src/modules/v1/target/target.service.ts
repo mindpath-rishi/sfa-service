@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
@@ -75,7 +76,7 @@ export class TargetService extends MongoRepository<Target> {
       filter.endDate = { $gte: date };
     }
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [
         { userName: regex },
         { productName: regex },
@@ -182,8 +183,8 @@ export class TargetService extends MongoRepository<Target> {
           startDate: item.startDate,
           endDate: item.endDate,
         };
-        const exists = await this.focusedPackTargetModel.exists(filter);
-        await this.focusedPackTargetModel.findOneAndUpdate(
+        // One round trip: the upsert reports whether the row already existed.
+        const res: any = await this.focusedPackTargetModel.findOneAndUpdate(
           filter,
           { $set: this.toStoredWeight(item) },
           {
@@ -191,8 +192,10 @@ export class TargetService extends MongoRepository<Target> {
             new: true,
             runValidators: true,
             setDefaultsOnInsert: true,
+            includeResultMetadata: true,
           },
         );
+        const exists = Boolean(res?.lastErrorObject?.updatedExisting);
         const status = exists ? 'UPDATED' : 'CREATED';
         if (exists) updated += 1;
         else created += 1;
@@ -316,6 +319,39 @@ export class TargetService extends MongoRepository<Target> {
     let updated = 0;
     let unchanged = 0;
 
+    // Preload every existing target for the uploaded keys in one query
+    // (was one findOne per row). Rows saved/updated below refresh the map, so
+    // a key repeated later in the same upload sees the latest state.
+    const keyOf = (t: {
+      userId?: unknown;
+      parentCategoryId?: unknown;
+      categoryId?: unknown;
+      startDate?: unknown;
+      endDate?: unknown;
+    }) =>
+      [
+        t.userId,
+        t.parentCategoryId,
+        t.categoryId || '',
+        new Date(t.startDate as any).getTime(),
+        new Date(t.endDate as any).getTime(),
+      ].join('|');
+    const existingByKey = new Map<string, any>();
+    const validItems = dto.items.filter(
+      (item) => item && !(item.endDate < item.startDate),
+    );
+    for (let i = 0; i < validItems.length; i += 500) {
+      const chunk = validItems.slice(i, i + 500);
+      const rows = await this.find(
+        { $or: chunk.map((item) => this.targetKey(item)) } as any,
+        { includeDeleted: true },
+      );
+      for (const row of rows) {
+        const key = keyOf(row as any);
+        if (!existingByKey.has(key)) existingByKey.set(key, row);
+      }
+    }
+
     for (const [index, item] of dto.items.entries()) {
       try {
         if (item.endDate < item.startDate) {
@@ -325,11 +361,10 @@ export class TargetService extends MongoRepository<Target> {
         }
         const storedItem = this.toStoredWeight(item);
 
-        const filter = this.targetKey(item);
-        const existing = await this.findOne(filter, { includeDeleted: true });
+        const existing = existingByKey.get(keyOf(item));
 
         if (!existing) {
-          await this.save(storedItem);
+          existingByKey.set(keyOf(item), await this.save(storedItem));
           created += 1;
           results.push({
             row: index + 1,
@@ -357,6 +392,7 @@ export class TargetService extends MongoRepository<Target> {
             ...storedItem,
             isDeleted: false,
           });
+          existing.set({ ...storedItem, isDeleted: false });
           updated += 1;
           results.push({
             row: index + 1,

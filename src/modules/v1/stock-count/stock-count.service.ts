@@ -1,3 +1,5 @@
+import { assertNotOnActiveDay } from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
   NotFoundException,
@@ -31,6 +33,14 @@ export class StockCountService extends MongoRepository<StockCount> {
     try {
       return await this.withTransaction(async (session) => {
         const { vanId, date } = payload;
+
+        // Day-started lock: counts for a van on its day come from day start/end.
+        await assertNotOnActiveDay(
+          this.model.db,
+          { vanIds: [vanId] },
+          `create a stock count for van ${vanId}`,
+          session,
+        );
         const filter: FilterQuery<StockCount> = {
           vanId,
           date,
@@ -90,15 +100,12 @@ export class StockCountService extends MongoRepository<StockCount> {
     if (status) match.status = status;
 
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       match.$or = [{ stockCountId: regex }];
     }
 
-    const skip = (page - 1) * limit;
-
-    const pipeline: any[] = [
-      { $match: match },
-
+    // Page first (index-backed), then join vans/employees for the page only.
+    const enrich: any[] = [
       // 🔹 Join Vans
       {
         $lookup: {
@@ -129,34 +136,24 @@ export class StockCountService extends MongoRepository<StockCount> {
           employeeName: '$employee.name',
         },
       },
-
-      // 🔹 Sort
-      { $sort: { createdAt: -1 } },
-
-      // 🔹 Pagination
-      {
-        $facet: {
-          items: [{ $skip: skip }, { $limit: limit }],
-          total: [{ $count: 'count' }],
-        },
-      },
     ];
 
-    const result = await this.model.aggregate(pipeline);
+    const result = await this.aggregatePage(match, {
+      page,
+      limit,
+      sort: { createdAt: -1 },
+      cursor: query.cursor,
+      enrich,
+    });
 
-    const items = result[0]?.items || [];
-    const total = result[0]?.total[0]?.count || 0;
+    const items = result.items;
+    const total = result.meta.total;
 
     return {
       statusCode: HttpStatus.OK,
       message: STOCK_COUNT.FETCHED,
       data: items,
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-      },
+      meta: { ...result.meta, total },
     };
   }
 
@@ -175,6 +172,19 @@ export class StockCountService extends MongoRepository<StockCount> {
   async update(stockCountId: string, dto: UpdateStockCountDto) {
     try {
       return await this.withTransaction(async (session) => {
+        const current = await this.findOne(
+          { stockCountId },
+          { session, lean: true },
+        );
+        if (current) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            { vanIds: [current.vanId] },
+            `edit stock count ${stockCountId}`,
+            session,
+          );
+        }
+
         const doc = await this.updateOne({ stockCountId }, dto, {
           session,
           new: true,
@@ -195,8 +205,13 @@ export class StockCountService extends MongoRepository<StockCount> {
 
   async delete(stockCountId: string) {
     const existing = await this.findOne({ stockCountId });
-
     if (!existing) throw new NotFoundException(STOCK_COUNT.NOT_FOUND);
+
+    await assertNotOnActiveDay(
+      this.model.db,
+      { vanIds: [existing.vanId] },
+      `delete stock count ${stockCountId}`,
+    );
 
     await this.softDelete({ stockCountId });
 

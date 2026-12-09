@@ -1,3 +1,4 @@
+import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   ConflictException,
   HttpStatus,
@@ -81,7 +82,7 @@ export class SegmentationService extends MongoRepository<Segmentation> {
     const filter: FilterQuery<Segmentation> = {};
     if (status) filter.status = status;
     if (searchText) {
-      const regex = new RegExp(searchText, 'i');
+      const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ segmentationId: regex }, { name: regex }];
     }
     const result = await this.paginate(filter, {

@@ -1,3 +1,9 @@
+import { PipelineStage } from 'mongoose';
+import {
+  assertNotOnActiveDay,
+  changedFields,
+} from 'src/core/database/mongo/active-day.guard';
+import { escapeRegex } from 'src/core/utils/regex.util';
 import { BUSINESS_TIMEZONE } from '../../../core/config/timezone';
 import {
   Injectable,
@@ -50,7 +56,7 @@ export class RouteService extends MongoRepository<Route> {
     const filter: FilterQuery<Route> = {};
 
     if (query.routeId) filter.routeId = query.routeId;
-    if (query.name) filter.name = new RegExp(query.name, 'i');
+    if (query.name) filter.name = new RegExp(escapeRegex(query.name), 'i');
     if (query.countryId) filter.countryId = query.countryId;
     if (query.provinceId) filter.provinceId = query.provinceId;
     if (query.marketId) filter.marketId = query.marketId;
@@ -59,7 +65,7 @@ export class RouteService extends MongoRepository<Route> {
     if (query.status) filter.status = query.status;
 
     if (query.searchText) {
-      const regex = new RegExp(query.searchText, 'i');
+      const regex = new RegExp(escapeRegex(query.searchText), 'i');
       filter.$or = [
         { routeId: regex },
         { name: regex },
@@ -523,6 +529,20 @@ export class RouteService extends MongoRepository<Route> {
       error?: string;
     }> = [];
 
+    // Existing routes for every uploaded name in one query (was one per row).
+    const routeIdByName = new Map<string, string>();
+    const uploadNames = [
+      ...new Set(
+        dto.routes.map((r) =>
+          TextNormalizer.normalize(r.name, NormalizeType.TITLE),
+        ),
+      ),
+    ];
+    for (const row of await this.findLean({ name: { $in: uploadNames } })) {
+      const r = row as any;
+      if (!routeIdByName.has(r.name)) routeIdByName.set(r.name, r.routeId);
+    }
+
     for (const [index, route] of dto.routes.entries()) {
       const name = TextNormalizer.normalize(route.name, NormalizeType.TITLE);
       const outletCount = route.associatedCustomers?.length ?? 0;
@@ -538,7 +558,8 @@ export class RouteService extends MongoRepository<Route> {
       };
 
       try {
-        const existing = await this.findOne({ name }, { lean: true });
+        const existingRouteId = routeIdByName.get(name);
+        const existing = existingRouteId ? { routeId: existingRouteId } : null;
         if (existing) {
           await this.update(existing.routeId, normalizedRoute, true);
           results.push({
@@ -552,6 +573,9 @@ export class RouteService extends MongoRepository<Route> {
         }
 
         const created: any = await this.create(normalizedRoute, true);
+        if (created?.data?.routeId) {
+          routeIdByName.set(name, created.data.routeId);
+        }
         results.push({
           row: index + 1,
           name,
@@ -1784,6 +1808,35 @@ export class RouteService extends MongoRepository<Route> {
       visitStatus,
     } = query;
 
+    /**
+     * Search + visit filter narrow only the returned rows and their count.
+     * The route summary (order value, cases, calls) always covers the whole
+     * route, so searching doesn't change the totals on screen.
+     */
+    const search = searchText?.trim();
+    const searchRegex = search
+      ? { $regex: escapeRegex(search), $options: 'i' }
+      : null;
+    const listFilter: PipelineStage[] = [
+      ...(searchRegex
+        ? [
+            {
+              $match: {
+                $or: [
+                  { name: searchRegex },
+                  { ownerName: searchRegex },
+                  { phoneNumber: searchRegex },
+                  { customerId: searchRegex },
+                ],
+              },
+            },
+          ]
+        : []),
+      ...(visitStatus === 'VISITED' || visitStatus === 'NOT_VISITED'
+        ? [{ $match: { isVisited: visitStatus === 'VISITED' } }]
+        : []),
+    ];
+
     /* ======================================================
      * 1️⃣ VALIDATE ROUTE
      * ====================================================== */
@@ -1863,25 +1916,6 @@ export class RouteService extends MongoRepository<Route> {
           ...(status
             ? {
                 'customer.status': status,
-              }
-            : {}),
-
-          ...(searchText
-            ? {
-                $or: [
-                  {
-                    'customer.name': {
-                      $regex: searchText,
-                      $options: 'i',
-                    },
-                  },
-                  {
-                    'customer.mobile': {
-                      $regex: searchText,
-                      $options: 'i',
-                    },
-                  },
-                ],
               }
             : {}),
         },
@@ -2044,32 +2078,41 @@ export class RouteService extends MongoRepository<Route> {
        * ====================================================== */
       {
         $lookup: {
+          // Array localField matches any element and uses the visitId index
+          // ($in inside $expr cannot use an index).
           from: 'sales',
-          let: {
-            visitIds: '$visitIds',
-          },
-          pipeline: [
-            {
-              $match: {
-                $expr: {
-                  $in: ['$visitId', '$$visitIds'],
-                },
-              },
-            },
-            {
-              $sort: {
-                createdAt: -1,
-              },
-            },
-          ],
+          localField: 'visitIds',
+          foreignField: 'visitId',
           as: 'sales',
         },
       },
 
       {
         $addFields: {
+          // Latest sale by createdAt (field omitted when there are none).
           sale: {
-            $arrayElemAt: ['$sales', 0],
+            $cond: [
+              { $gt: [{ $size: '$sales' }, 0] },
+              {
+                $reduce: {
+                  input: '$sales',
+                  initialValue: null,
+                  in: {
+                    $cond: [
+                      {
+                        $or: [
+                          { $eq: ['$$value', null] },
+                          { $gt: ['$$this.createdAt', '$$value.createdAt'] },
+                        ],
+                      },
+                      '$$this',
+                      '$$value',
+                    ],
+                  },
+                },
+              },
+              '$$REMOVE',
+            ],
           },
           saleIds: {
             $map: {
@@ -2101,18 +2144,8 @@ export class RouteService extends MongoRepository<Route> {
       {
         $lookup: {
           from: 'sale_items',
-          let: {
-            saleIds: '$saleIds',
-          },
-          pipeline: [
-            {
-              $match: {
-                $expr: {
-                  $in: ['$saleId', '$$saleIds'],
-                },
-              },
-            },
-          ],
+          localField: 'saleIds',
+          foreignField: 'saleId',
           as: 'allSaleItems',
         },
       },
@@ -2139,31 +2172,38 @@ export class RouteService extends MongoRepository<Route> {
       {
         $lookup: {
           from: 'non_sale',
-          let: {
-            visitIds: '$visitIds',
-          },
-          pipeline: [
-            {
-              $match: {
-                $expr: {
-                  $in: ['$visitId', '$$visitIds'],
-                },
-              },
-            },
-            {
-              $sort: {
-                createdAt: -1,
-              },
-            },
-          ],
+          localField: 'visitIds',
+          foreignField: 'visitId',
           as: 'nonSales',
         },
       },
 
       {
         $addFields: {
+          // Latest non-sale by createdAt (field omitted when there are none).
           nonSale: {
-            $arrayElemAt: ['$nonSales', 0],
+            $cond: [
+              { $gt: [{ $size: '$nonSales' }, 0] },
+              {
+                $reduce: {
+                  input: '$nonSales',
+                  initialValue: null,
+                  in: {
+                    $cond: [
+                      {
+                        $or: [
+                          { $eq: ['$$value', null] },
+                          { $gt: ['$$this.createdAt', '$$value.createdAt'] },
+                        ],
+                      },
+                      '$$this',
+                      '$$value',
+                    ],
+                  },
+                },
+              },
+              '$$REMOVE',
+            ],
           },
           nonSaleVisitIds: {
             $setUnion: [
@@ -2340,25 +2380,6 @@ export class RouteService extends MongoRepository<Route> {
         },
       },
 
-      /* ---------------- VISIT FILTER ---------------- */
-      ...(visitStatus === 'VISITED'
-        ? [
-            {
-              $match: {
-                isVisited: true,
-              },
-            },
-          ]
-        : visitStatus === 'NOT_VISITED'
-          ? [
-              {
-                $match: {
-                  isVisited: false,
-                },
-              },
-            ]
-          : []),
-
       /* ---------------- FINAL SHAPE ---------------- */
       {
         $replaceRoot: {
@@ -2414,6 +2435,7 @@ export class RouteService extends MongoRepository<Route> {
       {
         $facet: {
           data: [
+            ...listFilter,
             {
               $skip: (page - 1) * limit,
             },
@@ -2436,6 +2458,7 @@ export class RouteService extends MongoRepository<Route> {
           ],
 
           meta: [
+            ...listFilter,
             {
               $count: 'total',
             },
@@ -2634,6 +2657,22 @@ export class RouteService extends MongoRepository<Route> {
         const existing = await this.findOne({ routeId }, { session });
         if (!existing) throw new NotFoundException(ROUTE.NOT_FOUND);
 
+        // Day-started lock: a route in use today can't be deactivated.
+        // (Category and outlet changes are allowed mid-day.)
+        const lockedChanges = changedFields(
+          routeDto as any,
+          existing.toObject ? existing.toObject() : (existing as any),
+          ['status'],
+        );
+        if (lockedChanges.length) {
+          await assertNotOnActiveDay(
+            this.model.db,
+            { routeIds: [routeId] },
+            `change status of route ${routeId}`,
+            session,
+          );
+        }
+
         if (associatedCustomers) {
           await this.validateCustomerProvinces(
             associatedCustomers as RouteCustomerDto[],
@@ -2677,6 +2716,12 @@ export class RouteService extends MongoRepository<Route> {
     const existing = await this.findOne({ routeId });
 
     if (!existing) throw new NotFoundException(ROUTE.NOT_FOUND);
+
+    await assertNotOnActiveDay(
+      this.model.db,
+      { routeIds: [routeId] },
+      `delete route ${routeId}`,
+    );
 
     await this.withTransaction(async (session) => {
       await this.syncRouteCustomers(routeId, [], session);

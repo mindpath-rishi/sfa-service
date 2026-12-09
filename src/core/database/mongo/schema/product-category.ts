@@ -52,7 +52,7 @@ export class ProductCategory {
   })
   type!: ProductCategoryType;
 
-  @Prop({ required: false, type: String, index: true })
+  @Prop({ ref: 'ProductCategory', required: false, type: String, index: true })
   parentId?: string;
 
   /* ======================================================

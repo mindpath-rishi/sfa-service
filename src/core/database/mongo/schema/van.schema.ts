@@ -29,7 +29,7 @@ export type VanDocument = HydratedDocument<Van>;
 
 @Schema({ _id: false, timestamps: false })
 export class VanRoute {
-  @Prop({ required: true, type: String })
+  @Prop({ ref: 'Route', required: true, type: String })
   routeId!: string;
 
   @Prop({ required: false, type: String })
@@ -83,7 +83,7 @@ export class Van {
   })
   provinceId?: string;
 
-  @Prop({ type: [String], default: [], index: true })
+  @Prop({ ref: 'ProductCategory', type: [String], default: [], index: true })
   categoryIds!: string[];
 
   /* ======================================================

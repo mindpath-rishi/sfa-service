@@ -55,7 +55,12 @@ const ADMIN_ROUTES: Call[] = [
 ];
 
 const FIELD_ROUTES: Call[] = [
+  ['get', '/expense/cycles'],
   ['get', '/expense/preview'],
+  ['get', '/expense/team'],
+  ['get', '/expense/team/EID1'],
+  ['patch', '/expense/team/EID1/approve', {}],
+  ['patch', '/expense/team/EID1/reject', { remarks: 'x' }],
   ['post', '/expense', {}],
   ['get', '/expense/me'],
   ['get', '/expense/config/rates'],
