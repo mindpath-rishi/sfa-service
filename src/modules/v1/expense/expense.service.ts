@@ -15,6 +15,7 @@ import { MongoService } from 'src/core/database/mongo/mongo.service';
 import { MongoRepository } from 'src/core/database/mongo/mongo.repository';
 import { FilterQuery } from 'src/core/database/mongo/mongo.interface';
 import { RequestContextStore } from 'src/core/context/request-context';
+import { isBackOfficeUser } from 'src/core/guards/back-office-only.guard';
 
 import {
   Expense,
@@ -56,7 +57,6 @@ import {
   CreateExpenseRateDto,
   EmployeeRateQueryDto,
   ExpenseCycleDto,
-  ExpenseCycleQueryDto,
   ExpenseDecisionDto,
   ExpenseQueryDto,
   ReplaceWithdrawalChargesDto,
@@ -125,26 +125,41 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 const monthKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
 const dateKey = (d: Date) => `${monthKey(d)}-${pad2(d.getDate())}`;
 
+/** Cycles open for a request: the current week and the 3 before it */
+const OPEN_CYCLES = 4;
+
 /** Days in one cycle: Monday → Saturday */
 const CYCLE_LENGTH = 6;
 
+/** Monday of the oldest cycle still open for a request */
+const earliestOpenWeek = (today: Date) =>
+  addDays(mondayOf(today), -7 * (OPEN_CYCLES - 1));
+
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
 /**
- * Cycles of a month: every Monday → Saturday week whose Monday falls in it,
- * numbered Week 1, 2, 3 …
+ * First cycle an employee can claim: the week they were created in, unless
+ * its Monday falls in the previous month (then the next Monday), so no
+ * month before the creation month is ever offered.
  */
-const cyclesOfMonth = (year: number, monthIndex: number) => {
-  const first = new Date(year, monthIndex, 1);
-  let monday = addDays(first, (8 - first.getDay()) % 7);
-  const cycles: { cycleWeek: number; weekStart: Date; weekEnd: Date }[] = [];
-  while (monday.getMonth() === monthIndex) {
-    cycles.push({
-      cycleWeek: cycles.length + 1,
-      weekStart: monday,
-      weekEnd: addDays(monday, CYCLE_LENGTH - 1),
-    });
-    monday = addDays(monday, 7);
-  }
-  return cycles;
+const firstCycleStart = (createdAt?: Date | string) => {
+  if (!createdAt) return null;
+  const created = new Date(createdAt);
+  const monday = mondayOf(created);
+  return monday.getMonth() === created.getMonth() ? monday : addDays(monday, 7);
 };
 
 /** Month + week number of the cycle starting on this Monday */
@@ -216,11 +231,13 @@ export class ExpenseService
 
   /** Prefill for the request form — computes everything without saving */
   async preview(dto: ExpenseCycleDto = {}) {
+    this.assertFieldUser();
     const data = await this.buildRequest(this.currentUserId(), dto.weekStart);
     return { statusCode: HttpStatus.OK, message: EXPENSE.PREVIEW, data };
   }
 
   async create(dto: ExpenseCycleDto = {}) {
+    this.assertFieldUser();
     const userId = this.currentUserId();
     const data = await this.buildRequest(userId, dto.weekStart);
 
@@ -248,24 +265,36 @@ export class ExpenseService
   }
 
   /**
-   * Cycles of a month the caller can still raise: started (not in the future)
-   * and without a pending / approved / paid request. Rejected ones reopen.
+   * The last 4 cycles (current week + 3 before) the caller can still raise:
+   * without a pending / approved / paid request (rejected ones reopen), not
+   * before the employee was created, and after the latest raised cycle, so
+   * absences always adjust forward. Newest first.
    */
-  async getCycles(query: ExpenseCycleQueryDto) {
+  async getCycles() {
+    this.assertFieldUser();
     const userId = this.currentUserId();
     const today = startOfDay(new Date());
-    const [year, month] = (query.month ?? monthKey(today))
-      .split('-')
-      .map(Number);
 
-    const started = cyclesOfMonth(year, month - 1).filter(
-      (c) => c.weekStart <= today,
+    const [latest, employee] = await Promise.all([
+      this.latestRaisedWeekStart(userId),
+      this.employeeModel
+        .findOne({ employeeId: userId, isDeleted: { $ne: true } })
+        .lean<Employee & { createdAt?: Date }>(),
+    ]);
+    const first = firstCycleStart(employee?.createdAt);
+
+    const current = mondayOf(today);
+    const open = Array.from({ length: OPEN_CYCLES }, (_, i) =>
+      addDays(current, -7 * i),
+    ).filter(
+      (monday) => (!first || monday >= first) && (!latest || monday > latest),
     );
-    const taken = started.length
+
+    const taken = open.length
       ? await this.findLean(
           {
             userId,
-            weekStart: { $in: started.map((c) => c.weekStart) },
+            weekStart: { $in: open },
             status: { $ne: ExpenseStatus.REJECTED },
           },
           { lean: true },
@@ -275,16 +304,20 @@ export class ExpenseService
       taken.map((e) => dateKey(new Date(e.weekStart!))),
     );
 
-    const data = started
-      .filter((c) => !takenKeys.has(dateKey(c.weekStart)))
-      .map((c) => ({
-        cycleMonth: monthKey(c.weekStart),
-        cycleWeek: c.cycleWeek,
-        label: `Week ${c.cycleWeek}`,
-        weekStart: dateKey(c.weekStart),
-        weekEnd: dateKey(c.weekEnd),
-        isCurrent: c.weekStart.getTime() === mondayOf(today).getTime(),
-      }));
+    const data = open
+      .filter((monday) => !takenKeys.has(dateKey(monday)))
+      .map((monday) => {
+        const { cycleMonth, cycleWeek } = cycleOf(monday);
+        return {
+          cycleMonth,
+          cycleWeek,
+          // e.g. "Week 1 · Dec 2026" (a cycle belongs to its Monday's month)
+          label: `Week ${cycleWeek} · ${MONTH_NAMES[monday.getMonth()]} ${monday.getFullYear()}`,
+          weekStart: dateKey(monday),
+          weekEnd: dateKey(addDays(monday, CYCLE_LENGTH - 1)),
+          isCurrent: monday.getTime() === current.getTime(),
+        };
+      });
 
     return { statusCode: HttpStatus.OK, message: EXPENSE.CYCLES_FETCHED, data };
   }
@@ -352,8 +385,7 @@ export class ExpenseService
   }
 
   async rejectTeam(expenseId: string, dto: ExpenseDecisionDto) {
-    const remarks = dto.remarks?.trim();
-    if (!remarks) throw new BadRequestException(EXPENSE.REJECT_REASON_REQUIRED);
+    const remarks = dto.remarks?.trim() || undefined;
     const existing = await this.getTeamExpense(expenseId);
     const data = await this.applyStatus(
       existing,
@@ -819,6 +851,9 @@ export class ExpenseService
       throw new BadRequestException(EXPENSE.INVALID_CYCLE);
     }
     if (monday > today) throw new BadRequestException(EXPENSE.FUTURE_CYCLE);
+    if (monday < earliestOpenWeek(today)) {
+      throw new BadRequestException(EXPENSE.CYCLE_CLOSED);
+    }
     return monday;
   }
 
@@ -835,6 +870,13 @@ export class ExpenseService
       .findOne({ employeeId: userId, isDeleted: { $ne: true } })
       .lean<EmployeeWithTag>();
     if (!employee) throw new NotFoundException(EXPENSE.EMPLOYEE_NOT_FOUND);
+
+    const first = firstCycleStart(
+      (employee as EmployeeWithTag & { createdAt?: Date }).createdAt,
+    );
+    if (first && weekStart < first) {
+      throw new BadRequestException(EXPENSE.BEFORE_JOINING);
+    }
 
     const noOfDays = inclusiveDays(fromDate, toDate);
 
@@ -893,8 +935,31 @@ export class ExpenseService
     };
   }
 
-  /** Absent (unworked) days in the previous paid cycle */
+  /** Monday of the caller's most recent pending / approved / paid cycle */
+  private async latestRaisedWeekStart(userId: string) {
+    const latest = await this.findOne(
+      { userId, status: { $ne: ExpenseStatus.REJECTED } },
+      { lean: true, sort: { weekStart: -1 } },
+    );
+    return latest ? startOfDay(new Date(latest.weekStart)) : null;
+  }
+
+  /**
+   * Absent (unworked) days of the last raised cycle, deducted in this one.
+   * Cycles must be raised in order: a cycle before an already-raised one
+   * could never pass its own absences on, so it is refused.
+   */
   private async previousCycleAbsence(userId: string, weekStart: Date) {
+    const later = await this.findOne(
+      {
+        userId,
+        weekStart: { $gt: weekStart },
+        status: { $ne: ExpenseStatus.REJECTED },
+      },
+      { lean: true },
+    );
+    if (later) throw new BadRequestException(EXPENSE.LATER_CYCLE_RAISED);
+
     const previous = await this.findOne(
       {
         userId,
@@ -916,22 +981,6 @@ export class ExpenseService
     // it now would deduct unpaid days. Wait for its decision first.
     if (previous.status === ExpenseStatus.PENDING) {
       throw new BadRequestException(EXPENSE.PREVIOUS_PENDING);
-    }
-
-    // Its absences were already deducted by another (later-raised) cycle
-    const alreadyAdjusted = await this.findOne(
-      {
-        previousExpenseId: previous.expenseId,
-        status: { $ne: ExpenseStatus.REJECTED },
-      },
-      { lean: true },
-    );
-    if (alreadyAdjusted) {
-      return {
-        previousExpenseId: undefined,
-        adjustedDates: [] as Date[],
-        carriedInDays: 0,
-      };
     }
 
     const from = startOfDay(new Date(previous.fromDate));
@@ -1058,8 +1107,14 @@ export class ExpenseService
       expenseTag,
       minAmount,
       maxAmount,
+      weekStart,
     } = query;
     const filter: FilterQuery<Expense> = {};
+
+    if (weekStart) {
+      const monday = parseLocalDate(weekStart);
+      if (monday) filter.weekStart = monday;
+    }
 
     if (status) filter.status = status;
     if (userId) filter.userId = userId;
@@ -1090,6 +1145,17 @@ export class ExpenseService
     }
 
     return filter;
+  }
+
+  /**
+   * Field users (salesman, team leader, manager …) raise their own expenses;
+   * back-office admins only review them in the MIS.
+   */
+  private assertFieldUser() {
+    const store = RequestContextStore.getStore();
+    if (isBackOfficeUser(store?.role, store?.roleId)) {
+      throw new ForbiddenException(EXPENSE.FIELD_USERS_ONLY);
+    }
   }
 
   private currentUserId(): string {

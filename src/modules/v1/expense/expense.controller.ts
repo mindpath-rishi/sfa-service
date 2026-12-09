@@ -40,7 +40,6 @@ import {
   CreateExpenseRateDto,
   EmployeeRateQueryDto,
   ExpenseCycleDto,
-  ExpenseCycleQueryDto,
   ExpenseDecisionDto,
   ExpenseQueryDto,
   ReplaceWithdrawalChargesDto,
@@ -61,10 +60,10 @@ export class ExpenseController {
 
   @Get('cycles')
   @ApiOperation({
-    summary: 'Cycles (Week 1, 2 …) of a month still open for a request',
+    summary: 'Last 4 cycles (Mon–Sat) still open for a request, newest first',
   })
-  async getCycles(@Query() query: ExpenseCycleQueryDto) {
-    return this.service.getCycles(query);
+  async getCycles() {
+    return this.service.getCycles();
   }
 
   @Get('preview')
@@ -123,11 +122,9 @@ export class ExpenseController {
   }
 
   @Patch('team/:expenseId/reject')
-  @ApiOperation({
-    summary: 'Reject a pending request of my team (reason required)',
-  })
+  @ApiOperation({ summary: 'Reject a pending request of my team' })
   @ApiParam({ name: 'expenseId' })
-  @ApiBody({ type: ExpenseDecisionDto })
+  @ApiBody({ type: ExpenseDecisionDto, required: false })
   async rejectTeam(
     @Param('expenseId') expenseId: string,
     @Body() dto: ExpenseDecisionDto,

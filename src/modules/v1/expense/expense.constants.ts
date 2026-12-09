@@ -11,8 +11,14 @@ export const EXPENSE = {
   CYCLES_FETCHED: 'Expense cycles fetched successfully',
   INVALID_CYCLE: 'weekStart must be the Monday of an expense cycle',
   FUTURE_CYCLE: 'Expense can not be raised for a future cycle',
+  CYCLE_CLOSED:
+    'Expense can only be raised for the current week or the 3 weeks before it',
+  BEFORE_JOINING: 'Expense can not be raised for a cycle before you joined',
+  LATER_CYCLE_RAISED:
+    'A later cycle is already raised. Cycles are raised in order so absent days adjust in the next cycle.',
+  FIELD_USERS_ONLY:
+    'Admins can not raise expense requests; they review them in the MIS',
   NOT_YOUR_TEAM: 'You can only act on expense requests of your team',
-  REJECT_REASON_REQUIRED: 'Please give a reason for rejecting',
   APPROVED: 'Expense request approved',
   REJECTED: 'Expense request rejected',
   EMPLOYEE_NOT_FOUND: 'Employee not found',

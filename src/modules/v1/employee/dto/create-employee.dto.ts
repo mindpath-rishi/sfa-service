@@ -108,6 +108,17 @@ export class CreateEmployeeDto {
   @IsString({ message: 'MAN number must be a string' })
   manNumber?: string;
 
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'Rate12345678',
+    description:
+      'Expense per day value (rateId). null / empty clears it: the default rate applies.',
+  })
+  @IsOptional()
+  @IsString({ message: 'Expense rate must be a string' })
+  expenseRateId?: string | null;
+
   /**
    * Mobile Number
    * -------------

@@ -467,6 +467,9 @@ export class EmployeeService extends MongoRepository<Employee> {
     if (hasAppAccess && !payload.password) {
       throw new BadRequestException('Password is required for staff employees');
     }
+    const expenseRateId = await this.resolveExpenseRateId(
+      payload.expenseRateId,
+    );
     const positionId = payload.positionId?.trim() || undefined;
     if (positionId && !hasAppAccess) {
       throw new BadRequestException(
@@ -501,6 +504,7 @@ export class EmployeeService extends MongoRepository<Employee> {
             manNumber: payload.manNumber,
             name: payload.name,
             employeeType,
+            expenseRateId,
             hierarchyPath: [],
             permissionOverrides: payload.permissionOverrides
               ? {
@@ -586,6 +590,7 @@ export class EmployeeService extends MongoRepository<Employee> {
           employeeId,
           employeeType,
           manNumber: payload.manNumber,
+          expenseRateId: expenseRateId ?? undefined,
           mobile: payload.mobile,
           name: payload.name,
           email: payload.email,
@@ -1224,13 +1229,33 @@ export class EmployeeService extends MongoRepository<Employee> {
    * Notes:
    * - Identity fields remain unchanged
    */
+  /** Validates an expense rateId; empty means none (the default rate applies) */
+  private async resolveExpenseRateId(rateId?: string | null) {
+    const id = rateId?.trim();
+    if (!id) return null;
+    const rate = await this.model.db
+      .collection('expense_rates')
+      .findOne({ rateId: id }, { projection: { _id: 1 } });
+    if (!rate) throw new BadRequestException(EMPLOYEE.EXPENSE_RATE_NOT_FOUND);
+    return id;
+  }
+
   async update(employeeId: string, dto: UpdateEmployeeDto) {
     const existing = await this.findOne({ employeeId }, { lean: true });
     if (!existing) {
       throw new NotFoundException(EMPLOYEE.NOT_FOUND);
     }
     // positionId lives on the position, not the employee record
-    const { positionId: requestedPositionId, ...employeeDto } = dto;
+    const {
+      positionId: requestedPositionId,
+      expenseRateId: requestedRateId,
+      ...employeeDto
+    } = dto;
+    // undefined = unchanged; null / '' = clear (default rate applies)
+    const rateUpdate =
+      requestedRateId === undefined
+        ? {}
+        : { expenseRateId: await this.resolveExpenseRateId(requestedRateId) };
 
     // Day-started lock: no position / status change while the day is running.
     const lockedChanges = changedFields(employeeDto as any, existing as any, [
@@ -1277,6 +1302,7 @@ export class EmployeeService extends MongoRepository<Employee> {
         { employeeId },
         {
           ...employeeDto,
+          ...rateUpdate,
         },
         { session },
       );

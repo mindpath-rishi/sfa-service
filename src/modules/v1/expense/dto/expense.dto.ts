@@ -19,6 +19,9 @@ import {
 import { PaginationDto } from 'src/shared/dto/pagination.dto';
 import { ExpenseOption, ExpenseStatus } from 'src/shared/enums/expense.enums';
 
+/** One expense cycle = Monday → Saturday, identified by its Monday */
+const CYCLE_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
 export class ExpenseQueryDto extends PaginationDto {
   @ApiPropertyOptional({
     description: 'Search by expenseId / name / man number',
@@ -63,6 +66,14 @@ export class ExpenseQueryDto extends PaginationDto {
   @Min(0)
   maxAmount?: number;
 
+  @ApiPropertyOptional({
+    description: 'Cycle: Monday of the week (YYYY-MM-DD)',
+    example: '2026-12-07',
+  })
+  @IsOptional()
+  @Matches(CYCLE_DATE, { message: 'weekStart must be YYYY-MM-DD' })
+  weekStart?: string;
+
   @ApiPropertyOptional({ description: 'Requested date from (YYYY-MM-DD)' })
   @IsOptional()
   @IsDateString()
@@ -73,10 +84,6 @@ export class ExpenseQueryDto extends PaginationDto {
   @IsDateString()
   toDate?: string;
 }
-
-/** One expense cycle = Monday → Saturday, identified by its Monday */
-const CYCLE_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
-const CYCLE_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export class ExpenseCycleDto {
   @ApiPropertyOptional({
@@ -89,20 +96,10 @@ export class ExpenseCycleDto {
   weekStart?: string;
 }
 
-export class ExpenseCycleQueryDto {
-  @ApiPropertyOptional({
-    description: 'Month (YYYY-MM). Defaults to the current month.',
-    example: '2026-12',
-  })
-  @IsOptional()
-  @Matches(CYCLE_MONTH, { message: 'month must be YYYY-MM' })
-  month?: string;
-}
-
 export class ExpenseDecisionDto {
   @ApiPropertyOptional({
     type: String,
-    description: 'Required when rejecting',
+    description: 'Optional remark shown to the employee',
   })
   @IsOptional()
   @IsString()

@@ -58,7 +58,7 @@ type ExpenseFilter = {
   expenseId?: string;
   userId?: string;
   status?: { $ne: ExpenseStatus };
-  weekStart?: Date | { $lt: Date };
+  weekStart?: Date | { $lt?: Date; $gt?: Date };
   previousExpenseId?: string;
 };
 
@@ -119,8 +119,11 @@ describe('ExpenseService', () => {
 
   const at = (date: Date) => jest.setSystemTime(date);
 
-  const run = <T>(fn: () => Promise<T>, userId: string | null = USER) =>
-    RequestContextStore.run({ userId: userId ?? undefined }, fn);
+  const run = <T>(
+    fn: () => Promise<T>,
+    userId: string | null = USER,
+    role = 'SALESMAN',
+  ) => RequestContextStore.run({ userId: userId ?? undefined, role }, fn);
 
   beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
@@ -311,10 +314,12 @@ describe('ExpenseService', () => {
       const week = filter.weekStart;
       if (week instanceof Date) {
         rows = rows.filter((e) => +e.weekStart! === +week);
-      } else if (week) {
+      } else {
+        // Latest first, like { sort: { weekStart: -1 } }
         rows = rows
-          .filter((e) => e.weekStart! < week.$lt)
-          .sort((a, b) => +b.weekStart! - +a.weekStart!);
+          .filter((e) => !week?.$lt || e.weekStart! < week.$lt)
+          .filter((e) => !week?.$gt || e.weekStart! > week.$gt)
+          .sort((a, b) => +(b.weekStart ?? 0) - +(a.weekStart ?? 0));
       }
       return Promise.resolve((rows[0] ?? null) as never);
     });
@@ -439,7 +444,7 @@ describe('ExpenseService', () => {
     });
   });
 
-  describe('cycles of a month', () => {
+  describe('open cycles (last 4 weeks)', () => {
     const findLeanRows = (rows: Partial<ExpenseRow>[]) =>
       repoFindLean.mockImplementation((raw) => {
         const f = raw as { weekStart: { $in: Date[] } };
@@ -449,41 +454,91 @@ describe('ExpenseService', () => {
           ),
         );
       });
+    const weekStarts = async () =>
+      (await run(() => service.getCycles())).data.map((c) => c.weekStart);
 
-    it('lists started weeks whose Monday is in the month', async () => {
-      at(d(2026, 11, 25, 10));
-      const { data } = await run(() => service.getCycles({ month: '2026-11' }));
-      // Mondays in Nov 2026: 2, 9, 16, 23 (30 is still in the future)
+    it('lists the current week and the 3 before it, newest first', async () => {
+      at(d(2026, 12, 9, 10)); // Wed 9 Dec
+      const { data } = await run(() => service.getCycles());
       expect(data.map((c) => c.weekStart)).toEqual([
-        '2026-11-02',
-        '2026-11-09',
-        '2026-11-16',
+        '2026-12-07',
+        '2026-11-30',
         '2026-11-23',
+        '2026-11-16',
       ]);
       expect(data[0]).toMatchObject({
-        label: 'Week 1',
-        weekEnd: '2026-11-07',
+        label: 'Week 1 · Dec 2026',
+        weekEnd: '2026-12-12',
+        isCurrent: true,
+      });
+      // Mon 30 Nov → Sat 5 Dec belongs to November (month of its Monday)
+      expect(data[1]).toMatchObject({
+        label: 'Week 5 · Nov 2026',
+        cycleMonth: '2026-11',
+        cycleWeek: 5,
+        weekEnd: '2026-12-05',
         isCurrent: false,
       });
-      expect(data[3].isCurrent).toBe(true);
     });
 
     it('hides cycles already raised (rejected ones stay open)', async () => {
       at(d(2026, 12, 9, 10));
-      findLeanRows([{ weekStart: d(2026, 11, 9) }]);
-      const { data } = await run(() => service.getCycles({ month: '2026-11' }));
+      findLeanRows([{ weekStart: d(2026, 11, 23) }]);
+      expect(await weekStarts()).toEqual([
+        '2026-12-07',
+        '2026-11-30',
+        '2026-11-16',
+      ]);
       expect(repoFindLean.mock.calls[0][0]).toMatchObject({
         userId: USER,
         status: { $ne: ExpenseStatus.REJECTED },
       });
-      expect(data.map((c) => c.cycleWeek)).toEqual([1, 3, 4, 5]);
     });
 
-    it('is empty for a future month', async () => {
-      at(d(2026, 11, 25, 10));
-      const { data } = await run(() => service.getCycles({ month: '2027-01' }));
-      expect(data).toEqual([]);
-      expect(repoFindLean).not.toHaveBeenCalled();
+    it('hides weeks on or before the latest raised cycle', async () => {
+      at(d(2026, 12, 9, 10));
+      expenses.push({
+        expenseId: 'EXP-W',
+        userId: USER,
+        weekStart: d(2026, 11, 23),
+        status: ExpenseStatus.APPROVED,
+      });
+      expect(await weekStarts()).toEqual(['2026-12-07', '2026-11-30']);
+    });
+
+    it('offers nothing before the employee was created', async () => {
+      at(d(2026, 12, 23, 10));
+      employees[0].createdAt = d(2026, 12, 1, 11); // Tuesday 1 Dec
+      // Week of Mon 30 Nov belongs to November → first cycle is Mon 7 Dec
+      expect(await weekStarts()).toEqual([
+        '2026-12-21',
+        '2026-12-14',
+        '2026-12-07',
+      ]);
+    });
+
+    it('includes the creation week when its Monday is in the same month', async () => {
+      at(d(2026, 12, 23, 10));
+      employees[0].createdAt = d(2026, 12, 16, 11); // Wednesday
+      expect(await weekStarts()).toEqual(['2026-12-21', '2026-12-14']);
+    });
+
+    it('refuses to raise a cycle before the employee was created', async () => {
+      at(d(2026, 12, 23, 10));
+      employees[0].createdAt = d(2026, 12, 1, 11);
+      await expect(
+        run(() => service.preview({ weekStart: '2026-11-30' })),
+      ).rejects.toThrow(EXPENSE.BEFORE_JOINING);
+    });
+
+    it('refuses a cycle older than the last 4', async () => {
+      at(d(2026, 12, 9, 10));
+      await expect(
+        run(() => service.preview({ weekStart: '2026-11-09' })),
+      ).rejects.toThrow(EXPENSE.CYCLE_CLOSED);
+      await expect(
+        run(() => service.preview({ weekStart: '2026-11-16' })),
+      ).resolves.toBeTruthy();
     });
   });
 
@@ -597,18 +652,45 @@ describe('ExpenseService', () => {
       );
     });
 
-    it('skips a previous cycle another request already adjusted against', async () => {
-      previousCycle(); // fully absent
+    it('refuses a cycle earlier than one already raised', async () => {
       expenses.push({
         expenseId: 'EXP-LATER',
         userId: USER,
-        weekStart: d(2026, 12, 7),
-        previousExpenseId: 'EXP-PREV',
+        weekStart: d(2026, 11, 30),
         status: ExpenseStatus.APPROVED,
       });
+      await expect(run(() => service.preview())).rejects.toThrow(
+        EXPENSE.LATER_CYCLE_RAISED,
+      );
+    });
+
+    it('allows an earlier cycle when the later one was rejected', async () => {
+      expenses.push({
+        expenseId: 'EXP-LATER',
+        userId: USER,
+        weekStart: d(2026, 11, 30),
+        status: ExpenseStatus.REJECTED,
+      });
+      await expect(run(() => service.preview())).resolves.toBeTruthy();
+    });
+
+    it('adjusts last cycle absences in the next one, even after a gap', async () => {
+      previousCycle({
+        weekStart: d(2026, 11, 9),
+        fromDate: d(2026, 11, 9),
+        toDate: d(2026, 11, 14),
+      });
+      present(
+        d(2026, 11, 9),
+        d(2026, 11, 10),
+        d(2026, 11, 11),
+        d(2026, 11, 12),
+        d(2026, 11, 13),
+      );
       const { data } = await run(() => service.preview());
-      expect(data.previousExpenseId).toBeUndefined();
-      expect(data.toBeAdjustedDays).toBe(0);
+      expect(data.previousExpenseId).toBe('EXP-PREV');
+      expect(data.adjustedDates).toEqual([d(2026, 11, 14)]);
+      expect(data.payableDays).toBe(5);
     });
 
     it('uses only the most recent previous cycle', async () => {
@@ -726,6 +808,34 @@ describe('ExpenseService', () => {
         NotFoundException,
       );
     });
+
+    it.each(['MANAGER', 'TEAM_LEADER'])(
+      'lets a %s raise their own request',
+      async (role) => {
+        await expect(
+          run(() => service.create(), USER, role),
+        ).resolves.toMatchObject({
+          statusCode: 201,
+        });
+      },
+    );
+
+    it.each(['ADMIN', 'SUPER_ADMIN'])(
+      'does not let a %s raise or preview a request',
+      async (role) => {
+        const calls: (() => Promise<unknown>)[] = [
+          () => service.preview(),
+          () => service.create(),
+          () => service.getCycles(),
+        ];
+        for (const call of calls) {
+          await expect(run(call, USER, role)).rejects.toThrow(
+            EXPENSE.FIELD_USERS_ONLY,
+          );
+        }
+        expect(repoSave).not.toHaveBeenCalled();
+      },
+    );
 
     it('fails without a logged-in user', async () => {
       await expect(run(() => service.preview(), null)).rejects.toBeInstanceOf(
@@ -990,11 +1100,18 @@ describe('ExpenseService', () => {
       });
     });
 
-    it('requires a reason to reject', async () => {
-      await expect(
-        run(() => service.rejectTeam('EXP-1', { remarks: '  ' }), MANAGER),
-      ).rejects.toThrow(EXPENSE.REJECT_REASON_REQUIRED);
-      expect(repoUpdateOne).not.toHaveBeenCalled();
+    it('rejects without a remark (remark is optional)', async () => {
+      await run(() => service.rejectTeam('EXP-1', { remarks: '  ' }), MANAGER);
+      expect(expenses[0].status).toBe(ExpenseStatus.REJECTED);
+      expect(expenses[0].actionRemarks).toBeUndefined();
+    });
+
+    it('keeps an optional remark on approval', async () => {
+      await run(
+        () => service.approveTeam('EXP-1', { remarks: 'Looks good' }),
+        MANAGER,
+      );
+      expect(expenses[0].actionRemarks).toBe('Looks good');
     });
 
     it('forbids acting on another team’s request', async () => {
@@ -1086,6 +1203,16 @@ describe('ExpenseService', () => {
       const regex = filter.$or[0].expenseId;
       expect(regex.test('MN-1 (a)')).toBe(true);
       expect(regex.test('MN-1 a')).toBe(false);
+    });
+
+    it('filters by cycle (Monday of the week)', async () => {
+      const paginate = jest
+        .spyOn(service, 'paginate')
+        .mockResolvedValue({ items: [], meta: {} } as never);
+      await service.findAll({ weekStart: '2026-12-07' });
+      expect(paginate.mock.calls[0][0]).toMatchObject({
+        weekStart: d(2026, 12, 7),
+      });
     });
 
     it('findMine is scoped to the logged-in user', async () => {
