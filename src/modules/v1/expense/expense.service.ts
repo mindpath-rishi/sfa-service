@@ -16,6 +16,8 @@ import { MongoRepository } from 'src/core/database/mongo/mongo.repository';
 import { FilterQuery } from 'src/core/database/mongo/mongo.interface';
 import { RequestContextStore } from 'src/core/context/request-context';
 import { isBackOfficeUser } from 'src/core/guards/back-office-only.guard';
+import { NotificationPlatform } from 'src/shared/enums/notification.enums';
+import { NotificationService } from '../notification/notification.service';
 
 import {
   Expense,
@@ -125,6 +127,23 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 const monthKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
 const dateKey = (d: Date) => `${monthKey(d)}-${pad2(d.getDate())}`;
 
+/** Roles whose attendance needs a work session AND a Retailing activity */
+const SALESMAN_ROLES = new Set(['SALESMAN', 'SALES', 'SALES_EXECUTIVE']);
+const isSalesmanRole = (...roles: unknown[]) =>
+  roles.some((r) =>
+    SALESMAN_ROLES.has(
+      String(r ?? '')
+        .trim()
+        .toUpperCase(),
+    ),
+  );
+
+const NOTIFY_PLATFORMS = [
+  NotificationPlatform.ANDROID,
+  NotificationPlatform.IOS,
+  NotificationPlatform.WEB,
+];
+
 /** Cycles open for a request: the current week and the 3 before it */
 const OPEN_CYCLES = 4;
 
@@ -149,6 +168,10 @@ const MONTH_NAMES = [
   'Nov',
   'Dec',
 ];
+
+/** "Week 1 · Dec 2026" — a cycle belongs to the month of its Monday */
+const cycleLabel = (monday: Date) =>
+  `Week ${Math.floor((monday.getDate() - 1) / 7) + 1} · ${MONTH_NAMES[monday.getMonth()]} ${monday.getFullYear()}`;
 
 /**
  * First cycle an employee can claim: the week they were created in, unless
@@ -197,7 +220,10 @@ export class ExpenseService
   private readonly routeSessionModel: Model<HydratedDocument<RouteSession>>;
   private readonly activityModel: Model<HydratedDocument<Activity>>;
 
-  constructor(mongo: MongoService) {
+  constructor(
+    mongo: MongoService,
+    private readonly notificationService: NotificationService,
+  ) {
     super(mongo.getModel<Expense>(Expense.name, ExpenseSchema));
     this.rateModel = mongo.getModel<ExpenseRate>(
       ExpenseRate.name,
@@ -256,6 +282,7 @@ export class ExpenseService
       ...data,
       status: ExpenseStatus.PENDING,
     });
+    await this.notifyCreated(doc);
 
     return {
       statusCode: HttpStatus.CREATED,
@@ -275,13 +302,14 @@ export class ExpenseService
     const userId = this.currentUserId();
     const today = startOfDay(new Date());
 
-    const [latest, employee] = await Promise.all([
-      this.latestRaisedWeekStart(userId),
+    const [latestDoc, employee] = await Promise.all([
+      this.latestRaised(userId),
       this.employeeModel
         .findOne({ employeeId: userId, isDeleted: { $ne: true } })
         .lean<Employee & { createdAt?: Date }>(),
     ]);
     const first = firstCycleStart(employee?.createdAt);
+    const latest = latestDoc ? startOfDay(new Date(latestDoc.weekStart)) : null;
 
     const current = mondayOf(today);
     const open = Array.from({ length: OPEN_CYCLES }, (_, i) =>
@@ -304,22 +332,33 @@ export class ExpenseService
       taken.map((e) => dateKey(new Date(e.weekStart!))),
     );
 
-    const data = open
+    const cycles = open
       .filter((monday) => !takenKeys.has(dateKey(monday)))
-      .map((monday) => {
-        const { cycleMonth, cycleWeek } = cycleOf(monday);
-        return {
-          cycleMonth,
-          cycleWeek,
-          // e.g. "Week 1 · Dec 2026" (a cycle belongs to its Monday's month)
-          label: `Week ${cycleWeek} · ${MONTH_NAMES[monday.getMonth()]} ${monday.getFullYear()}`,
-          weekStart: dateKey(monday),
-          weekEnd: dateKey(addDays(monday, CYCLE_LENGTH - 1)),
-          isCurrent: monday.getTime() === current.getTime(),
-        };
-      });
+      .map((monday) => ({
+        ...cycleOf(monday),
+        label: cycleLabel(monday),
+        weekStart: dateKey(monday),
+        weekEnd: dateKey(addDays(monday, CYCLE_LENGTH - 1)),
+        isCurrent: monday.getTime() === current.getTime(),
+      }));
 
-    return { statusCode: HttpStatus.OK, message: EXPENSE.CYCLES_FETCHED, data };
+    return {
+      statusCode: HttpStatus.OK,
+      message: EXPENSE.CYCLES_FETCHED,
+      data: {
+        cycles,
+        // Lets the app explain why earlier cycles are not offered
+        latestRaised:
+          latestDoc && latest
+            ? {
+                expenseId: latestDoc.expenseId,
+                status: latestDoc.status,
+                weekStart: dateKey(latest),
+                label: cycleLabel(latest),
+              }
+            : null,
+      },
+    };
   }
 
   async findMine(query: ExpenseQueryDto) {
@@ -469,11 +508,30 @@ export class ExpenseService
       );
     }
 
+    // A later request already deducted this cycle's absences: rejecting it
+    // now would leave that deduction against days never paid.
+    if (status === ExpenseStatus.REJECTED) {
+      const dependent = await this.findOne(
+        {
+          previousExpenseId: existing.expenseId,
+          status: { $ne: ExpenseStatus.REJECTED },
+        },
+        { lean: true },
+      );
+      if (dependent) {
+        throw new BadRequestException(
+          `${EXPENSE.REJECT_ADJUSTED}: ${dependent.expenseId}`,
+        );
+      }
+    }
+
     const now = new Date();
     const actionBy = RequestContextStore.getStore()?.userId;
+    const actionByName = await this.actorName(actionBy);
     const update: Partial<Expense> = {
       status,
       actionBy,
+      actionByName,
       actionAt: now,
       actionRemarks: remarks,
     };
@@ -487,12 +545,19 @@ export class ExpenseService
             {
               status: existing.status,
               by: existing.actionBy,
+              byName: existing.actionByName,
               at: existing.actionAt,
               remarks: existing.actionRemarks,
             },
           ]
         : [];
-    history.push({ status, by: actionBy, at: now, remarks });
+    history.push({
+      status,
+      by: actionBy,
+      byName: actionByName,
+      at: now,
+      remarks,
+    });
 
     // Status in the filter: a concurrent decision makes this a no-op
     const updated = await this.updateOne(
@@ -500,7 +565,140 @@ export class ExpenseService
       { $set: update, $push: { statusHistory: { $each: history } } },
     );
     if (!updated) throw new ConflictException(EXPENSE.INVALID_STATUS_CHANGE);
-    return this.findOne({ expenseId: existing.expenseId }, { lean: true });
+    const doc = await this.findOne(
+      { expenseId: existing.expenseId },
+      { lean: true },
+    );
+    if (
+      doc &&
+      (status === ExpenseStatus.APPROVED || status === ExpenseStatus.REJECTED)
+    ) {
+      await this.notifyDecision(doc);
+    }
+    return doc;
+  }
+
+  /* ======================================================
+   * NOTIFICATIONS (failures are logged, never block the action)
+   * ====================================================== */
+
+  /** New request → the employee's two closest superiors and every admin */
+  private async notifyCreated(expense: Expense) {
+    try {
+      const [employee, adminIds] = await Promise.all([
+        this.employeeModel
+          .findOne({ employeeId: expense.userId }, { hierarchyPath: 1 })
+          .lean<Pick<Employee, 'hierarchyPath'>>(),
+        this.adminIds(),
+      ]);
+      const managerIds = (employee?.hierarchyPath ?? [])
+        .filter(Boolean)
+        .slice(-2);
+      const recipients = [...new Set([...managerIds, ...adminIds])].filter(
+        (id) => id !== expense.userId,
+      );
+      const amount = Number(expense.totalAmount).toFixed(2);
+      const cycle = cycleLabel(new Date(expense.weekStart));
+      await Promise.all(
+        recipients.map((recipientId) =>
+          this.notificationService.create({
+            recipientId,
+            title: 'Expense Approval Required',
+            body: `${expense.employeeName} raised an expense of ${amount} for ${cycle}.`,
+            category: 'expense',
+            platforms: NOTIFY_PLATFORMS,
+            data: {
+              category: 'expense',
+              action: 'APPROVAL_REQUIRED',
+              status: expense.status,
+              expenseId: expense.expenseId,
+              employeeId: expense.userId,
+              route: `/expense/${expense.expenseId}?team=1`,
+            },
+          }),
+        ),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Expense ${expense.expenseId} created notification failed: ${String(error)}`,
+      );
+    }
+  }
+
+  /** Approved / rejected → the employee who raised it */
+  private async notifyDecision(expense: Expense) {
+    try {
+      const approved = expense.status === ExpenseStatus.APPROVED;
+      const cycle = cycleLabel(new Date(expense.weekStart));
+      const by = expense.actionByName ? ` by ${expense.actionByName}` : '';
+      const remark = expense.actionRemarks
+        ? ` Remark: ${expense.actionRemarks}`
+        : '';
+      await this.notificationService.create({
+        recipientId: expense.userId,
+        title: approved ? 'Expense Approved' : 'Expense Rejected',
+        body: `Your expense for ${cycle} was ${approved ? 'approved' : 'rejected'}${by}.${remark}`,
+        category: 'expense',
+        platforms: NOTIFY_PLATFORMS,
+        data: {
+          category: 'expense',
+          action: expense.status,
+          status: expense.status,
+          expenseId: expense.expenseId,
+          route: `/expense/${expense.expenseId}`,
+        },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Expense ${expense.expenseId} decision notification failed: ${String(error)}`,
+      );
+    }
+  }
+
+  /** Employees holding an ADMIN / SUPER_ADMIN position */
+  private async adminIds(): Promise<string[]> {
+    const db = this.employeeModel.db;
+    const [roles, positions] = await Promise.all([
+      db
+        .collection('roles')
+        .find(
+          { isDeleted: { $ne: true } },
+          { projection: { roleId: 1, name: 1 } },
+        )
+        .toArray(),
+      db
+        .collection('position_master')
+        .find(
+          {
+            employeeId: { $exists: true, $ne: null },
+            status: 'ACTIVE',
+            isDeleted: { $ne: true },
+          },
+          { projection: { employeeId: 1, roleId: 1 } },
+        )
+        .toArray(),
+    ]);
+    const roleName = new Map(roles.map((r) => [String(r.roleId), r.name]));
+    return [
+      ...new Set(
+        positions
+          .filter((p) =>
+            isBackOfficeUser(roleName.get(String(p.roleId)), p.roleId),
+          )
+          .map((p) => String(p.employeeId)),
+      ),
+    ];
+  }
+
+  /** Name for the audit trail: token name, else the employee record */
+  private async actorName(userId?: string) {
+    const fromToken = RequestContextStore.getStore()?.name;
+    if (fromToken) return fromToken;
+    if (!userId) return undefined;
+    const employee = await this.employeeModel
+      .findOne({ employeeId: userId }, { name: 1 })
+      .lean<Pick<Employee, 'name'>>();
+    return employee?.name;
   }
 
   async delete(expenseId: string) {
@@ -912,6 +1110,7 @@ export class ExpenseService
       userId,
       manNumber: employee.manNumber,
       employeeName: employee.name,
+      mobile: employee.mobile,
       expenseTag: rate.name,
       expenseRateId: rate.rateId,
       expenseOption: rate.expenseOption,
@@ -935,13 +1134,12 @@ export class ExpenseService
     };
   }
 
-  /** Monday of the caller's most recent pending / approved / paid cycle */
-  private async latestRaisedWeekStart(userId: string) {
-    const latest = await this.findOne(
+  /** The caller's most recent pending / approved / paid request */
+  private async latestRaised(userId: string) {
+    return this.findOne(
       { userId, status: { $ne: ExpenseStatus.REJECTED } },
       { lean: true, sort: { weekStart: -1 } },
     );
-    return latest ? startOfDay(new Date(latest.weekStart)) : null;
   }
 
   /**
@@ -977,16 +1175,18 @@ export class ExpenseService
       };
     }
 
-    // A pending request may still be rejected (never paid); adjusting against
-    // it now would deduct unpaid days. Wait for its decision first.
-    if (previous.status === ExpenseStatus.PENDING) {
-      throw new BadRequestException(EXPENSE.PREVIOUS_PENDING);
-    }
-
+    // A pending previous request counts too; it can no longer be rejected
+    // once this one adjusts against it (see applyStatus).
     const from = startOfDay(new Date(previous.fromDate));
     const to = endOfDay(new Date(previous.toDate));
 
-    const worked = await this.workedDays(userId, from, to);
+    const store = RequestContextStore.getStore();
+    const worked = await this.workedDays(
+      userId,
+      from,
+      to,
+      isSalesmanRole(store?.role, store?.roleId),
+    );
 
     const adjustedDates: Date[] = [];
     for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -1001,13 +1201,19 @@ export class ExpenseService
   }
 
   /**
-   * Days (dayKey) the user worked between from and to, each counted once
-   * however many sessions it has. A day counts when it is covered by
-   *  - a work session: a day the user forgot to end keeps running into the
-   *    next days, so every day from its start to its end (or now) counts;
-   *  - a Retailing activity (same start → end rule).
+   * Days (dayKey) the user was present between from and to, each counted
+   * once however many sessions it has. A session / activity covers every day
+   * from its start to its end (or now, if never ended).
+   *  - salesman: present only on a day with a work session AND a Retailing
+   *    activity, otherwise absent;
+   *  - other roles: a work session or a Retailing activity.
    */
-  private async workedDays(userId: string, from: Date, to: Date) {
+  private async workedDays(
+    userId: string,
+    from: Date,
+    to: Date,
+    requireRetailing = false,
+  ) {
     const overlaps = (startField: string, endField: string) => ({
       userId,
       isDeleted: { $ne: true },
@@ -1034,24 +1240,33 @@ export class ExpenseService
         .lean<Pick<Activity, 'startTime' | 'endTime'>[]>(),
     ]);
 
-    const ranges = [
-      ...sessions.map((s) => [s.dayStartTime, s.dayEndTime] as const),
-      ...retailing.map((a) => [a.startTime, a.endTime] as const),
-    ];
-
-    const worked = new Set<string>();
     const now = new Date();
-    for (const [startAt, endAt] of ranges) {
-      if (!startAt) continue;
-      const start = startOfDay(
-        new Date(Math.max(new Date(startAt).getTime(), from.getTime())),
-      );
-      const end = new Date(
-        Math.min((endAt ? new Date(endAt) : now).getTime(), to.getTime()),
-      );
-      for (let d = start; d <= end; d = addDays(d, 1)) worked.add(dayKey(d));
+    const coveredDays = (ranges: (readonly [Date?, Date?])[]) => {
+      const days = new Set<string>();
+      for (const [startAt, endAt] of ranges) {
+        if (!startAt) continue;
+        const start = startOfDay(
+          new Date(Math.max(new Date(startAt).getTime(), from.getTime())),
+        );
+        const end = new Date(
+          Math.min((endAt ? new Date(endAt) : now).getTime(), to.getTime()),
+        );
+        for (let d = start; d <= end; d = addDays(d, 1)) days.add(dayKey(d));
+      }
+      return days;
+    };
+
+    const sessionDays = coveredDays(
+      sessions.map((s) => [s.dayStartTime, s.dayEndTime] as const),
+    );
+    const retailingDays = coveredDays(
+      retailing.map((a) => [a.startTime, a.endTime] as const),
+    );
+
+    if (requireRetailing) {
+      return new Set([...sessionDays].filter((d) => retailingDays.has(d)));
     }
-    return worked;
+    return new Set([...sessionDays, ...retailingDays]);
   }
 
   /** Percentage of the slab whose range contains the base amount (0 if none). */
@@ -1138,6 +1353,7 @@ export class ExpenseService
         { expenseId: regex },
         { employeeName: regex },
         { manNumber: regex },
+        { mobile: regex },
         { userId: regex },
         { expenseTag: regex },
         { remarks: regex },

@@ -84,7 +84,12 @@ async function main() {
   await connection.asPromise();
   const col = (name: string) => connection.collection(name);
 
-  const service = new ExpenseService(new MongoService(connection));
+  // Push notifications are out of scope here: record nothing, send nothing
+  const notifications = { create: () => Promise.resolve({}) };
+  const service = new ExpenseService(
+    new MongoService(connection),
+    notifications as never,
+  );
   await Promise.all(
     Object.values(connection.models).map((m) => m.syncIndexes()),
   );

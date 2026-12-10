@@ -11,6 +11,7 @@ import {
   WithdrawalCharge,
   WithdrawalChargeSchema,
 } from 'src/core/database/mongo/schema/expense-config.schema';
+import { NotificationModule } from '../notification/notification.module';
 import { ExpenseController } from './expense.controller';
 import { ExpenseService } from './expense.service';
 
@@ -21,6 +22,7 @@ import { ExpenseService } from './expense.service';
       { name: ExpenseRate.name, schema: ExpenseRateSchema },
       { name: WithdrawalCharge.name, schema: WithdrawalChargeSchema },
     ]),
+    NotificationModule,
   ],
   controllers: [ExpenseController],
   providers: [ExpenseService],

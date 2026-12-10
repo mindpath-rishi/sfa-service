@@ -115,7 +115,9 @@ describe('ExpenseService', () => {
   let repoFindLean: jest.SpyInstance<Promise<unknown>, unknown[]>;
   let chargeModel: Record<string, jest.Mock>;
   let rateModel: Record<string, jest.Mock>;
-  let employeeModel: Record<string, jest.Mock>;
+  let employeeModel: Record<string, unknown>;
+  let notify: jest.Mock;
+  let positions: { employeeId: string; roleId: string; status: string }[];
 
   const at = (date: Date) => jest.setSystemTime(date);
 
@@ -129,7 +131,12 @@ describe('ExpenseService', () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
 
     employees = [
-      { employeeId: USER, name: 'Asha Banda', manNumber: 'MN-100' },
+      {
+        employeeId: USER,
+        name: 'Asha Banda',
+        manNumber: 'MN-100',
+        mobile: '0977000100',
+      },
       {
         employeeId: 'EMP-UPC',
         name: 'Joseph Phiri',
@@ -164,7 +171,23 @@ describe('ExpenseService', () => {
     routeSessions = [];
     expenses = [];
 
+    notify = jest.fn().mockResolvedValue({});
+    positions = [];
+    const collection = (name: string) => ({
+      find: () => ({
+        toArray: () =>
+          Promise.resolve(
+            name === 'roles'
+              ? [
+                  { roleId: 'RID-ADMIN', name: 'Admin' },
+                  { roleId: 'RID-SM', name: 'Salesman' },
+                ]
+              : positions,
+          ),
+      }),
+    });
     employeeModel = {
+      db: { collection },
       findOne: jest.fn((f: { employeeId: string }) =>
         chain(employees.find((e) => e.employeeId === f.employeeId) ?? null),
       ),
@@ -291,7 +314,10 @@ describe('ExpenseService', () => {
     };
     const mongo = { getModel: jest.fn((name: string) => models[name]) };
 
-    service = new ExpenseService(mongo as unknown as MongoService);
+    service = new ExpenseService(
+      mongo as unknown as MongoService,
+      { create: notify } as never,
+    );
 
     /* Repository methods backed by `expenses` array */
     const byId = (filter: unknown) =>
@@ -355,7 +381,19 @@ describe('ExpenseService', () => {
     jest.restoreAllMocks();
   });
 
-  const present = (...days: Date[]) =>
+  /** Full salesman day: work session + Retailing activity */
+  const present = (...days: Date[]) => {
+    sessionOnly(...days);
+    activities.push(
+      ...days.map((day) => ({
+        userId: USER,
+        name: 'Retailing',
+        startTime: new Date(+day + 10 * 3600e3),
+        endTime: new Date(+day + 16 * 3600e3),
+      })),
+    );
+  };
+  const sessionOnly = (...days: Date[]) =>
     sessions.push(
       ...days.map((day) => ({
         userId: USER,
@@ -455,11 +493,16 @@ describe('ExpenseService', () => {
         );
       });
     const weekStarts = async () =>
-      (await run(() => service.getCycles())).data.map((c) => c.weekStart);
+      (await run(() => service.getCycles())).data.cycles.map(
+        (c) => c.weekStart,
+      );
 
     it('lists the current week and the 3 before it, newest first', async () => {
       at(d(2026, 12, 9, 10)); // Wed 9 Dec
-      const { data } = await run(() => service.getCycles());
+      const {
+        data: { cycles: data, latestRaised },
+      } = await run(() => service.getCycles());
+      expect(latestRaised).toBeNull();
       expect(data.map((c) => c.weekStart)).toEqual([
         '2026-12-07',
         '2026-11-30',
@@ -504,6 +547,13 @@ describe('ExpenseService', () => {
         status: ExpenseStatus.APPROVED,
       });
       expect(await weekStarts()).toEqual(['2026-12-07', '2026-11-30']);
+      const { data } = await run(() => service.getCycles());
+      expect(data.latestRaised).toMatchObject({
+        expenseId: 'EXP-W',
+        status: ExpenseStatus.APPROVED,
+        weekStart: '2026-11-23',
+        label: 'Week 4 · Nov 2026',
+      });
     });
 
     it('offers nothing before the employee was created', async () => {
@@ -589,7 +639,7 @@ describe('ExpenseService', () => {
         // not ended Tue → auto-closed Thu night
         dayEndTime: new Date(+d(2026, 11, 19) + 23.75 * 3600e3),
       });
-      const { data } = await run(() => service.preview());
+      const { data } = await run(() => service.preview(), USER, 'MANAGER');
       expect(data.adjustedDates).toEqual([d(2026, 11, 20), PREV_SAT]);
     });
 
@@ -610,7 +660,7 @@ describe('ExpenseService', () => {
           endTime: new Date(+PREV_SAT + 11 * 3600e3),
         },
       );
-      const { data } = await run(() => service.preview());
+      const { data } = await run(() => service.preview(), USER, 'MANAGER');
       expect(data.adjustedDates).toEqual([PREV_SAT]);
     });
 
@@ -645,11 +695,32 @@ describe('ExpenseService', () => {
       expect(data.payableDays).toBe(4);
     });
 
-    it('blocks a request while the previous one is still pending', async () => {
+    it('adjusts against a previous request that is still pending', async () => {
       previousCycle({ status: ExpenseStatus.PENDING });
-      await expect(run(() => service.preview())).rejects.toBeInstanceOf(
-        BadRequestException,
+      const { data } = await run(() => service.preview());
+      expect(data.previousExpenseId).toBe('EXP-PREV');
+      expect(data.toBeAdjustedDays).toBe(6);
+    });
+
+    it('counts a salesman absent on a day without Retailing', async () => {
+      previousCycle();
+      present(PREV_MON, d(2026, 11, 17), d(2026, 11, 18), d(2026, 11, 19));
+      sessionOnly(d(2026, 11, 20), PREV_SAT); // work session, no Retailing
+      const { data } = await run(() => service.preview());
+      expect(data.adjustedDates).toEqual([d(2026, 11, 20), PREV_SAT]);
+    });
+
+    it('counts other roles present with just a work session', async () => {
+      previousCycle();
+      sessionOnly(
+        PREV_MON,
+        d(2026, 11, 17),
+        d(2026, 11, 18),
+        d(2026, 11, 19),
+        d(2026, 11, 20),
       );
+      const { data } = await run(() => service.preview(), USER, 'MANAGER');
+      expect(data.adjustedDates).toEqual([PREV_SAT]);
     });
 
     it('refuses a cycle earlier than one already raised', async () => {
@@ -930,8 +1001,34 @@ describe('ExpenseService', () => {
         totalAmount: 615,
         remarks: 'Kitwe Local',
         routeIds: ['R1'],
+        mobile: '0977000100',
       });
       expect(expenses[0].expenseId).toMatch(/^EID\d{8}$/);
+    });
+
+    it('notifies the two closest superiors and every admin', async () => {
+      employees[0].hierarchyPath = ['HEAD-1', 'MGR-1', 'TL-1'];
+      positions = [
+        { employeeId: 'ADM-1', roleId: 'RID-ADMIN', status: 'ACTIVE' },
+        { employeeId: 'SM-9', roleId: 'RID-SM', status: 'ACTIVE' },
+        { employeeId: 'SADM-1', roleId: 'SUPER_ADMIN', status: 'ACTIVE' },
+      ];
+      await run(() => service.create());
+      const recipients = notify.mock.calls.map(([n]) => n.recipientId).sort();
+      expect(recipients).toEqual(['ADM-1', 'MGR-1', 'SADM-1', 'TL-1']);
+      expect(notify.mock.calls[0][0]).toMatchObject({
+        title: 'Expense Approval Required',
+        category: 'expense',
+        data: { action: 'APPROVAL_REQUIRED' },
+      });
+    });
+
+    it('still creates the request when a notification fails', async () => {
+      employees[0].hierarchyPath = ['MGR-1'];
+      notify.mockRejectedValue(new Error('push down'));
+      await expect(run(() => service.create())).resolves.toMatchObject({
+        statusCode: 201,
+      });
     });
 
     it('blocks a second request in the same week', async () => {
@@ -1082,11 +1179,35 @@ describe('ExpenseService', () => {
     });
 
     it('approves a pending request of a team member', async () => {
+      employees.push({ employeeId: MANAGER, name: 'Grace Mwila' });
       await run(() => service.approveTeam('EXP-1', {}), MANAGER);
       expect(expenses[0]).toMatchObject({
         status: ExpenseStatus.APPROVED,
         actionBy: MANAGER,
+        actionByName: 'Grace Mwila',
+        statusHistory: [
+          expect.objectContaining({ by: MANAGER, byName: 'Grace Mwila' }),
+        ],
       });
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientId: USER,
+          title: 'Expense Approved',
+          body: expect.stringContaining('approved by Grace Mwila'),
+        }),
+      );
+    });
+
+    it('can not reject a request a later one already adjusted against', async () => {
+      expenses.push({
+        expenseId: 'EXP-NEXT',
+        userId: USER,
+        previousExpenseId: 'EXP-1',
+        status: ExpenseStatus.PENDING,
+      });
+      await expect(
+        run(() => service.rejectTeam('EXP-1', {}), MANAGER),
+      ).rejects.toThrow(EXPENSE.REJECT_ADJUSTED);
     });
 
     it('lets a higher-level manager act as well', async () => {

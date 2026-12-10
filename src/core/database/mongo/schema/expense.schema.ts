@@ -22,6 +22,8 @@ export type ExpenseDocument = HydratedDocument<Expense>;
 export type ExpenseStatusChange = {
   status: ExpenseStatus;
   by?: string;
+  /** Name of the approver / rejecter, for the timeline */
+  byName?: string;
   at: Date;
   remarks?: string;
 };
@@ -47,6 +49,10 @@ export class Expense {
   // ERP: Employee Name
   @Prop({ type: String })
   employeeName!: string;
+
+  // Employee mobile number at the time of the request
+  @Prop({ type: String })
+  mobile?: string;
 
   // Name of the Per Day Value applied (legacy values: UPC / LOCAL)
   @Prop({ type: String, required: true })
@@ -161,6 +167,9 @@ export class Expense {
   @Prop({ type: String })
   actionBy?: string;
 
+  @Prop({ type: String })
+  actionByName?: string;
+
   @Prop({ type: Date })
   actionAt?: Date;
 
@@ -177,6 +186,7 @@ export class Expense {
         _id: false,
         status: { type: String, enum: ExpenseStatus },
         by: String,
+        byName: String,
         at: Date,
         remarks: String,
       },

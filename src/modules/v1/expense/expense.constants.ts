@@ -6,8 +6,6 @@ export const EXPENSE = {
   DELETED: 'Expense deleted successfully',
   NOT_FOUND: 'Expense not found',
   DUPLICATE: 'Expense request already raised for this week',
-  PREVIOUS_PENDING:
-    'Previous expense request is still pending approval. Raise a new request after it is approved or rejected.',
   CYCLES_FETCHED: 'Expense cycles fetched successfully',
   INVALID_CYCLE: 'weekStart must be the Monday of an expense cycle',
   FUTURE_CYCLE: 'Expense can not be raised for a future cycle',
@@ -16,6 +14,8 @@ export const EXPENSE = {
   BEFORE_JOINING: 'Expense can not be raised for a cycle before you joined',
   LATER_CYCLE_RAISED:
     'A later cycle is already raised. Cycles are raised in order so absent days adjust in the next cycle.',
+  REJECT_ADJUSTED:
+    "Can not reject: a later request already adjusted this cycle's absent days. Reject that request first",
   FIELD_USERS_ONLY:
     'Admins can not raise expense requests; they review them in the MIS',
   NOT_YOUR_TEAM: 'You can only act on expense requests of your team',
