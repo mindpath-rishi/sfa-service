@@ -1,5 +1,3 @@
-version: '3.9'
-
 services:
   backend:
     build: .
@@ -15,9 +13,12 @@ services:
     networks:
       - observability
 
-  # Road matching (OpenStreetMap roads). Prepare data once:
-  #   ./infra/osrm/setup.sh africa/zambia
+  # Road matching (OpenStreetMap roads). Prepare data once (several regions
+  # are merged into one map):
+  #   ./infra/osrm/setup.sh africa/zambia asia/india/central-zone
   # Until then it waits, and day routes show the cleaned GPS path.
+  # Port 5001 is published on localhost only, for a backend running outside
+  # Docker (pm2 / node): OSRM_URL=http://127.0.0.1:5001. Never exposed publicly.
   osrm:
     image: ghcr.io/project-osrm/osrm-backend:v5.27.1
     container_name: sfa-osrm
@@ -31,9 +32,12 @@ services:
           echo 'OSRM: no road data yet. Run infra/osrm/setup.sh, then restart this container.';
           exec sleep infinity;
         fi
+    ports:
+      - "127.0.0.1:5001:5000"
     volumes:
       - ./infra/osrm/data:/data:ro
-    mem_limit: 3g
+    # Zambia + central India needs ~3 GB; raise for more regions
+    mem_limit: 4g
     networks:
       - observability
 

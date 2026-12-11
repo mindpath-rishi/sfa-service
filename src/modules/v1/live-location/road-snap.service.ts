@@ -32,8 +32,20 @@ const MAX_POINTS_PER_CALL = 100;
 const MATCH_RADIUS_METERS = 25;
 const OSRM_TIMEOUT_MS = 10_000;
 const THIN_METERS = 25;
-/** Do not ask Google to connect points this far apart (GPS gap / tunnel / app closed). */
-const MAX_GAP_METERS = 1500;
+/** Do not let OSRM connect points this far apart (GPS gap / tunnel / app closed). */
+const MAX_GAP_METERS = 1000;
+/** Nor points this far apart in time: the route between them is unknown. */
+const MAX_GAP_MS = 3 * 60 * 1000;
+/** OSRM matchings below this confidence are guesses: keep the raw points. */
+const MIN_MATCH_CONFIDENCE = 0.5;
+/**
+ * A matched line much longer than the GPS trace is a detour the user did not
+ * drive (wrong side of a divided road, loop through a side street).
+ */
+const MAX_DETOUR_RATIO = 1.4;
+const DETOUR_SLACK_METERS = 150;
+/** Bump when matching rules change: older cached paths are re-snapped. */
+const SNAP_VERSION = 2;
 const SNAP_REFRESH_MS = 2 * 60 * 1000;
 /**
  * Stay = the user remained within this radius for at least STAY_MIN_MS.
@@ -84,6 +96,7 @@ type CacheDoc = {
   complete: boolean;
   apiCalls: number;
   updatedAt: Date;
+  version?: number;
 };
 
 export const distanceMeters = ([lat1, lng1]: LatLng, [lat2, lng2]: LatLng) => {
@@ -95,6 +108,18 @@ export const distanceMeters = ([lat1, lng1]: LatLng, [lat2, lng2]: LatLng) => {
     Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
   return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
+
+export const pathLengthMeters = (path: LatLng[]) => {
+  let total = 0;
+  for (let i = 1; i < path.length; i += 1)
+    total += distanceMeters(path[i - 1], path[i]);
+  return total;
+};
+
+/** True when a matched line strays well beyond the GPS trace it came from. */
+export const isDetour = (matched: LatLng[], trace: LatLng[]) =>
+  pathLengthMeters(matched) >
+  pathLengthMeters(trace) * MAX_DETOUR_RATIO + DETOUR_SLACK_METERS;
 
 @Injectable()
 export class RoadSnapService {
@@ -152,7 +177,8 @@ export class RoadSnapService {
         .catch(() => undefined);
     }
 
-    const cached = await this.cache.findOne({ key });
+    const found = await this.cache.findOne({ key });
+    const cached = found?.version === SNAP_VERSION ? found : null;
 
     if (cached) {
       const cachedUntil = new Date(cached.lastRawAt).getTime();
@@ -221,6 +247,7 @@ export class RoadSnapService {
           complete,
           apiCalls,
           updatedAt: new Date(),
+          version: SNAP_VERSION,
         },
       },
       { upsert: true },
@@ -237,6 +264,16 @@ export class RoadSnapService {
     times?: number[],
   ): Promise<{ path: LatLng[]; calls: number } | null> {
     const { points: coords, stays } = collapseStays(rawCoords, times);
+    const timeOf = new Map<LatLng, number>();
+    rawCoords.forEach((point, index) => {
+      if (times && Number.isFinite(times[index]))
+        timeOf.set(point, times[index]);
+    });
+    const timeGap = (a: LatLng, b: LatLng) => {
+      const ta = timeOf.get(a);
+      const tb = timeOf.get(b);
+      return ta != null && tb != null ? tb - ta : 0;
+    };
     const thinned: LatLng[] = [];
     for (const point of coords) {
       const previous = thinned[thinned.length - 1];
@@ -255,7 +292,11 @@ export class RoadSnapService {
     for (const point of thinned) {
       const current = segments[segments.length - 1];
       const previous = current[current.length - 1];
-      if (previous && distanceMeters(previous, point) > MAX_GAP_METERS)
+      if (
+        previous &&
+        (distanceMeters(previous, point) > MAX_GAP_METERS ||
+          timeGap(previous, point) > MAX_GAP_MS)
+      )
         segments.push([point]);
       else current.push(point);
       // A stay ends one matched segment and starts the next, so OSRM never
@@ -279,7 +320,10 @@ export class RoadSnapService {
           start += MAX_POINTS_PER_CALL - 1
         ) {
           const chunk = segment.slice(start, start + MAX_POINTS_PER_CALL);
-          const snapped = await this.callRoads(chunk);
+          const snapped = await this.callRoads(
+            chunk,
+            chunk.map((point) => timeOf.get(point)),
+          );
           calls += 1;
           if (snapped.matched) matchedCalls += 1;
           const first = chunk[0];
@@ -310,29 +354,56 @@ export class RoadSnapService {
   /** OSRM map matching of one chunk; unmatched stretches keep the raw points. */
   private async callRoads(
     chunk: LatLng[],
+    times: (number | undefined)[],
   ): Promise<{ path: LatLng[]; matched: boolean }> {
     const coordinates = chunk
       .map(([lat, lng]) => `${lng.toFixed(6)},${lat.toFixed(6)}`)
       .join(';');
     const radiuses = chunk.map(() => MATCH_RADIUS_METERS).join(';');
-    const url = `${this.osrmUrl}/match/v1/driving/${coordinates}?overview=full&geometries=geojson&gaps=split&tidy=true&radiuses=${radiuses}`;
+    // Timestamps let OSRM reject routes the van could not have driven in time
+    // (seconds, strictly increasing).
+    const stamps: number[] = [];
+    for (const time of times) {
+      if (time == null) break;
+      const seconds = Math.floor(time / 1000);
+      stamps.push(
+        stamps.length
+          ? Math.max(seconds, stamps[stamps.length - 1] + 1)
+          : seconds,
+      );
+    }
+    const timestamps =
+      stamps.length === chunk.length ? `&timestamps=${stamps.join(';')}` : '';
+    const url = `${this.osrmUrl}/match/v1/driving/${coordinates}?overview=full&geometries=geojson&gaps=split&tidy=true&radiuses=${radiuses}${timestamps}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), OSRM_TIMEOUT_MS);
     try {
       const response = await fetch(url, { signal: controller.signal });
       const body = (await response.json().catch(() => ({}))) as {
         code?: string;
-        matchings?: { geometry?: { coordinates?: [number, number][] } }[];
+        matchings?: {
+          confidence?: number;
+          geometry?: { coordinates?: [number, number][] };
+        }[];
       };
       // NoMatch / NoSegment: nothing matched here, keep the raw points
       if (body.code && body.code !== 'Ok')
         return { path: chunk, matched: false };
       if (!response.ok) throw new Error(`OSRM ${response.status}`);
-      const matched = (body.matchings ?? []).flatMap((matching) =>
+      const matchings = body.matchings ?? [];
+      // A guessed or detouring match draws roads the user never took
+      if (
+        matchings.some(
+          (matching) => (matching.confidence ?? 0) < MIN_MATCH_CONFIDENCE,
+        )
+      )
+        return { path: chunk, matched: false };
+      const matched = matchings.flatMap((matching) =>
         (matching.geometry?.coordinates ?? []).map(
           ([lng, lat]) => [lat, lng] as LatLng,
         ),
       );
+      if (isDetour(matched, chunk)) return { path: chunk, matched: false };
       return matched.length > 1
         ? { path: matched, matched: true }
         : { path: chunk, matched: false };

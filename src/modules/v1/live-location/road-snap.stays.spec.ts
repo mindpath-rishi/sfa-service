@@ -1,10 +1,12 @@
-import { RoadSnapService } from './road-snap.service';
+import { isDetour, RoadSnapService } from './road-snap.service';
 
 /**
  * OSRM fake: "matches" every coordinate onto a road ~100 m north of it,
  * which is what used to move a user standing inside a building onto the road.
  */
 const ROAD_OFFSET_LAT = 0.0009; // ~100 m
+
+let matchConfidence = 0.9;
 
 describe('RoadSnapService – stays keep their real position', () => {
   const originalFetch = global.fetch;
@@ -15,6 +17,7 @@ describe('RoadSnapService – stays keep their real position', () => {
   beforeEach(() => {
     process.env.OSRM_URL = 'http://osrm.test';
     calls = [];
+    matchConfidence = 0.9;
     global.fetch = jest.fn((url: string) => {
       calls.push(url);
       const coords = url
@@ -29,6 +32,7 @@ describe('RoadSnapService – stays keep their real position', () => {
             code: 'Ok',
             matchings: [
               {
+                confidence: matchConfidence,
                 geometry: {
                   coordinates: coords.map(([lng, lat]) => [
                     lng,
@@ -85,5 +89,40 @@ describe('RoadSnapService – stays keep their real position', () => {
     ];
     const { path } = await service.snap('s2', points, true);
     expect(path[path.length - 1][0]).toBeCloseTo(12.0 + ROAD_OFFSET_LAT, 5);
+  });
+
+  it('keeps the GPS trace when OSRM is unsure of the road (no invented path)', async () => {
+    matchConfidence = 0.2;
+    const points = [
+      { latitude: 11.99, longitude: 77.0, capturedAt: at(0) },
+      { latitude: 11.995, longitude: 77.0, capturedAt: at(1) },
+      { latitude: 12.0, longitude: 77.0, capturedAt: at(2) },
+    ];
+    const { path } = await service.snap('s3', points, true);
+    expect(path[path.length - 1]).toEqual([12.0, 77.0]);
+  });
+
+  it('never road-matches across a long time gap (route unknown)', async () => {
+    const points = [
+      { latitude: 11.99, longitude: 77.0, capturedAt: at(0) },
+      { latitude: 11.995, longitude: 77.0, capturedAt: at(20) },
+    ];
+    await service.snap('s4', points, true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('flags a matched line much longer than the trace as a detour', () => {
+    const trace: [number, number][] = [
+      [12.0, 77.0],
+      [12.001, 77.0],
+    ];
+    const loop: [number, number][] = [
+      [12.0, 77.0],
+      [12.0, 77.004],
+      [12.001, 77.004],
+      [12.001, 77.0],
+    ];
+    expect(isDetour(loop, trace)).toBe(true);
+    expect(isDetour(trace, trace)).toBe(false);
   });
 });

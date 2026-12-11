@@ -372,7 +372,14 @@ export class DayRouteService {
         edgeEvents.push({
           id: `end-${session.workSessionId}`,
           type: 'DAY_END',
-          title: 'Day ended',
+          title: session.autoClosed ? 'Day auto-closed by system' : 'Day ended',
+          ...(session.autoClosed
+            ? {
+                subtitle:
+                  session.autoCloseReason ||
+                  'Day not ended by user; closed automatically',
+              }
+            : {}),
           start: new Date(session.dayEndTime).toISOString(),
           latitude: endLocation?.latitude ?? lastPoint?.latitude,
           longitude: endLocation?.longitude ?? lastPoint?.longitude,

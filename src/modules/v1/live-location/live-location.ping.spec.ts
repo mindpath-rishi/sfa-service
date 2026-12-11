@@ -6,13 +6,19 @@ describe('LiveLocationService – stationary ping & device contact', () => {
   let pointsAdd: jest.Mock;
   let deviceUpdate: jest.Mock;
   let broadcasts: unknown[];
+  let session: { status: string; dayEndTime?: Date };
 
   beforeEach(() => {
     pointsAdd = jest.fn().mockResolvedValue(true);
     deviceUpdate = jest.fn().mockResolvedValue({});
     broadcasts = [];
+    session = { status: 'ACTIVE' };
     const models: Record<string, unknown> = {
-      WorkSession: { exists: jest.fn().mockResolvedValue({ _id: 'ws' }) },
+      WorkSession: {
+        findOne: jest.fn(() => ({
+          lean: jest.fn(() => Promise.resolve(session)),
+        })),
+      },
       DeviceStatus: { updateOne: deviceUpdate },
     };
     const mongo = { getModel: (name: string) => models[name] };
@@ -53,6 +59,31 @@ describe('LiveLocationService – stationary ping & device contact', () => {
       { $set: expect.objectContaining({ lastLocationAt: expect.any(Date) }) },
       { upsert: true },
     );
+  });
+
+  it('after the day ended (or was auto-closed) points are dropped and the phone told to stop', async () => {
+    session = {
+      status: 'COMPLETED',
+      dayEndTime: new Date(Date.now() - 30 * 60_000),
+    };
+    const result = await track({ workSessionId: 'WS1', location: location() });
+    await new Promise((r) => setImmediate(r));
+
+    expect(result.dayEnded).toBe(true);
+    expect(pointsAdd).not.toHaveBeenCalled();
+    expect(broadcasts).toHaveLength(0);
+  });
+
+  it('late offline points captured before the day end are still stored', async () => {
+    const endedAt = new Date(Date.now() - 30 * 60_000);
+    session = { status: 'COMPLETED', dayEndTime: endedAt };
+    const result = await track({
+      workSessionId: 'WS1',
+      location: location(new Date(+endedAt - 10 * 60_000)),
+    });
+
+    expect(result.dayEnded).toBe(false);
+    expect(pointsAdd).toHaveBeenCalledTimes(1);
   });
 
   it('a normal point is stored and records battery', async () => {

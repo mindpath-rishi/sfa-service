@@ -69,7 +69,7 @@ export class LiveLocationGateway implements OnGatewayConnection, OnModuleInit {
   }
 
   @SubscribeMessage('live-location:track')
-  track(
+  async track(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: TrackLiveLocationDto,
   ) {
@@ -85,6 +85,15 @@ export class LiveLocationGateway implements OnGatewayConnection, OnModuleInit {
         auth.sub,
         auth.vanId,
       );
+      // Nothing is shown or stored once the day has ended; the phone stops
+      if (await this.liveLocationService.hasDayEnded(data).catch(() => false)) {
+        return {
+          success: true,
+          statusCode: 200,
+          dayEnded: true,
+          message: 'Day ended',
+        };
+      }
       if (this.liveLocationService.shouldBroadcast(data)) {
         this.server.to(MANAGER_ROOM).emit('live-location:update', data);
       }

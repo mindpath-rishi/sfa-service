@@ -150,10 +150,7 @@ export function classifyFix(last: Fix, point: Fix): FixVerdict {
     return { action: 'hold', reason: 'DRIFT' };
 
   // 4. jitter while standing still (a still phone hops instantly, so no speed test)
-  if (
-    !moving &&
-    meters < noiseRadius(last, point)
-  ) {
+  if (!moving && meters < noiseRadius(last, point)) {
     return { action: 'hold', reason: 'JITTER' };
   }
 

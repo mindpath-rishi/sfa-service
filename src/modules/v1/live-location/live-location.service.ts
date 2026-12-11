@@ -28,6 +28,9 @@ import { LiveBroadcastFilter } from './live-broadcast.filter';
 import { LocationPointsStore, type StoredPoint } from './location-points.store';
 import { TrackingSettingsService } from './tracking-settings.service';
 
+/** A day-end GPS fix may be captured just after the day-end time. */
+const DAY_END_GRACE_MS = 2 * 60_000;
+
 export type LiveLocationUpdate = {
   workSessionId: string;
   employeeId: string;
@@ -56,7 +59,7 @@ export class LiveLocationService {
   /** workSessionId:userId → session check result (avoids a DB read per point) */
   private readonly sessionCheck = new Map<
     string,
-    { ok: boolean; at: number }
+    { ok: boolean; endedAt?: number; at: number }
   >();
   /** Set by the gateway: pushes points received over HTTP to live viewers too. */
   private realtimeListener?: (update: LiveLocationUpdate) => void;
@@ -212,9 +215,17 @@ export class LiveLocationService {
    * Resolves true when the point will be stored.
    */
   async storePoint(update: LiveLocationUpdate): Promise<boolean> {
-    if (!(await this.isUserSession(update.workSessionId, update.employeeId))) {
+    const session = await this.userSession(
+      update.workSessionId,
+      update.employeeId,
+    );
+    if (!session.ok) {
       throw new NotFoundException('Work session not found');
     }
+    // After day end the phone must not be tracked: drop the point (accepted,
+    // so the device clears it) instead of drawing a route the day never had.
+    if (this.afterDayEnd(session.endedAt, update.location.capturedAt))
+      return false;
     return this.pointsStore.add({
       userId: update.employeeId,
       workSessionId: update.workSessionId,
@@ -229,22 +240,53 @@ export class LiveLocationService {
     });
   }
 
-  /** The session exists and belongs to the user (late offline points are accepted). */
-  private async isUserSession(workSessionId: string, userId: string) {
+  /** Captured after the day ended (small grace for the day-end fix itself). */
+  private afterDayEnd(endedAt: number | undefined, capturedAt: Date | string) {
+    if (endedAt == null) return false;
+    const captured = new Date(capturedAt).getTime();
+    return Number.isFinite(captured) && captured > endedAt + DAY_END_GRACE_MS;
+  }
+
+  /** The point's day exists and has already ended (user or auto-close). */
+  async hasDayEnded(update: LiveLocationUpdate) {
+    if (!update.workSessionId || !update.employeeId) return false;
+    const session = await this.userSession(
+      update.workSessionId,
+      update.employeeId,
+    );
+    return (
+      session.ok &&
+      this.afterDayEnd(session.endedAt, update.location.capturedAt)
+    );
+  }
+
+  /**
+   * The session exists and belongs to the user (late offline points are
+   * accepted), with its day-end time once ended.
+   */
+  private async userSession(workSessionId: string, userId: string) {
     const key = `${workSessionId}:${userId}`;
     const cached = this.sessionCheck.get(key);
-    const ttl = cached?.ok ? 10 * 60_000 : 60_000;
-    if (cached && Date.now() - cached.at < ttl) return cached.ok;
-    const ok = Boolean(
-      await this.workSessionModel.exists({
-        workSessionId,
-        userId,
-        isDeleted: false,
-      } as any),
-    );
+    // A running day is re-read every minute so its day end is seen quickly
+    const ttl = cached?.ok && cached.endedAt != null ? 10 * 60_000 : 60_000;
+    if (cached && Date.now() - cached.at < ttl) return cached;
+    const session = await this.workSessionModel
+      .findOne({ workSessionId, userId, isDeleted: false } as any, {
+        dayEndTime: 1,
+        status: 1,
+      })
+      .lean<{ dayEndTime?: Date; status?: string }>();
+    const end = session?.dayEndTime
+      ? new Date(session.dayEndTime).getTime()
+      : NaN;
+    const result = {
+      ok: Boolean(session),
+      endedAt: Number.isFinite(end) ? end : undefined,
+      at: Date.now(),
+    };
     if (this.sessionCheck.size > 5000) this.sessionCheck.clear();
-    this.sessionCheck.set(key, { ok, at: Date.now() });
-    return ok;
+    this.sessionCheck.set(key, result);
+    return result;
   }
 
   async track(payload: TrackLiveLocationDto, authenticatedUserId?: string) {
@@ -272,6 +314,7 @@ export class LiveLocationService {
 
     const updates: LiveLocationUpdate[] = [];
     let persistedCount = 0;
+    let dayEnded = false;
     // Keep batch persistence sequential. Concurrent points for the same work
     // session intentionally share an in-flight guard and would otherwise be
     // collapsed into the first write.
@@ -281,6 +324,12 @@ export class LiveLocationService {
         userId,
         RequestContextStore.getStore()?.vanId,
       );
+      // Day ended (by the user or the nightly auto-close): tell the phone to
+      // stop tracking; the point is neither shown nor stored.
+      if (await this.hasDayEnded(update).catch(() => false)) {
+        dayEnded = true;
+        continue;
+      }
       updates.push(update);
       // Stationary ping: online status + live marker only, never a route point
       if (payload.ping) continue;
@@ -307,7 +356,12 @@ export class LiveLocationService {
 
     return {
       statusCode: HttpStatus.OK,
-      message: persistedCount ? LIVE_LOCATION.CREATED : 'Location received',
+      dayEnded,
+      message: persistedCount
+        ? LIVE_LOCATION.CREATED
+        : dayEnded
+          ? 'Day ended'
+          : 'Location received',
       data: payload.locations
         ? { received: updates.length, persisted: persistedCount }
         : updates[0],
