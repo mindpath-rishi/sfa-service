@@ -10,6 +10,10 @@ import {
   OfflineLog,
   OfflineLogSchema,
 } from 'src/core/database/mongo/schema/device-status.schema';
+import {
+  AppActivityDay,
+  AppActivityDaySchema,
+} from 'src/core/database/mongo/schema/app-activity-day.schema';
 import { DeviceHeartbeatDto } from './dto/device-heartbeat.dto';
 
 const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
@@ -47,6 +51,7 @@ export type DeviceStatusView = {
 export class DeviceStatusService {
   private readonly statusModel: Model<any>;
   private readonly offlineModel: Model<any>;
+  private readonly activityDayModel: Model<any>;
 
   constructor(
     mongo: MongoService,
@@ -54,6 +59,10 @@ export class DeviceStatusService {
   ) {
     this.statusModel = mongo.getModel(DeviceStatus.name, DeviceStatusSchema);
     this.offlineModel = mongo.getModel(OfflineLog.name, OfflineLogSchema);
+    this.activityDayModel = mongo.getModel(
+      AppActivityDay.name,
+      AppActivityDaySchema,
+    );
   }
 
   async heartbeat(dto: DeviceHeartbeatDto) {
@@ -129,6 +138,25 @@ export class DeviceStatusService {
     }
 
     const lastActiveAt = dto.lastActiveAt ? new Date(dto.lastActiveAt) : now;
+    const activeAt = lastActiveAt > now ? now : lastActiveAt;
+
+    // The day the app was last in use counts as an app-activity day
+    // (attendance for roles without a work day). Upsert: one doc per day.
+    if (!Number.isNaN(activeAt.getTime())) {
+      await this.activityDayModel
+        .updateOne(
+          { userId, day: dayKey(activeAt) },
+          {
+            $min: { firstActiveAt: activeAt },
+            $max: { lastActiveAt: activeAt },
+          },
+          { upsert: true },
+        )
+        .catch((error: any) => {
+          // Two heartbeats racing to create the same day: the other one won.
+          if (error?.code !== 11000) throw error;
+        });
+    }
 
     // One atomic write per heartbeat (no read first): today's offline minutes
     // are carried over or reset by the pipeline itself.

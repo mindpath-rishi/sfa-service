@@ -210,9 +210,6 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
               '$quantity',
             ],
           },
-          totalValue: {
-            $multiply: ['$quantity', { $ifNull: ['$product.piecePrice', 0] }],
-          },
           totalNetWeight: {
             $multiply: [
               '$quantity',
@@ -236,14 +233,74 @@ export class VanInventoryService extends MongoRepository<VanInventory> {
           quantity: { $sum: '$quantity' },
           cases: { $sum: '$cases' },
           pieces: { $sum: '$pieces' },
-          totalValue: { $sum: '$totalValue' },
           totalNetWeight: { $sum: '$totalNetWeight' },
 
           pieceNetWeight: { $first: '$product.pieceNetWeight' },
           piecePrice: { $first: '$product.piecePrice' },
+          casePrice: { $first: '$product.casePrice' },
           unitQtyInCase: { $first: '$product.unitQtyInCase' },
         },
       },
+
+      /**
+       * 🔹 VALUE: priced as on the latest top-up of the product (the price the
+       * stock was loaded at). Falls back to the product master piece price,
+       * then to case price / pieces per case. Missing master prices used to
+       * show the van stock value as 0.
+       */
+      {
+        $lookup: {
+          from: 'van_inventory_topup_items',
+          let: { pid: '$productId' },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ['$productId', '$$pid'] },
+                piecePrice: { $gt: 0 },
+              },
+            },
+            { $sort: { createdAt: -1 } },
+            { $limit: 1 },
+            { $project: { _id: 0, piecePrice: 1 } },
+          ],
+          as: 'lastTopupPrice',
+        },
+      },
+      {
+        $addFields: {
+          piecePrice: {
+            $ifNull: [
+              { $arrayElemAt: ['$lastTopupPrice.piecePrice', 0] },
+              {
+                $cond: [
+                  { $gt: [{ $ifNull: ['$piecePrice', 0] }, 0] },
+                  '$piecePrice',
+                  {
+                    $cond: [
+                      { $gt: [{ $ifNull: ['$unitQtyInCase', 0] }, 0] },
+                      {
+                        $divide: [
+                          { $ifNull: ['$casePrice', 0] },
+                          '$unitQtyInCase',
+                        ],
+                      },
+                      0,
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      {
+        $addFields: {
+          totalValue: {
+            $round: [{ $multiply: ['$quantity', '$piecePrice'] }, 2],
+          },
+        },
+      },
+      { $project: { lastTopupPrice: 0 } },
 
       // 🔹 SORT PRODUCTS
       { $sort: { name: 1 } },

@@ -729,22 +729,20 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
          * FREE GOODS DEDUCTION (scheme free SKUs, price 0)
          * ====================================================== */
 
+        // A free item the van cannot cover is left out of the sale (stock
+        // never goes negative) and noted in the remark; the sale goes ahead.
+        const freeGoodsNotGiven: string[] = [];
         for (const good of freeGoods) {
           const inventory = inventoryByProduct.get(String(good.productId));
           const label = good.productName || good.productId;
-          if (!inventory) {
-            throw new BadRequestException(
-              `Inventory not found for free product: ${label}`,
-            );
-          }
-
           const freeDailyStock = dailyStockByProduct.get(
             String(good.productId),
           );
-          if (!freeDailyStock) {
-            throw new BadRequestException(
-              `Daily stock not initialized for free product: ${label}`,
+          if (!inventory || !freeDailyStock) {
+            freeGoodsNotGiven.push(
+              `${label}: ${good.qty} ${good.unit === 'PIECE' ? 'pcs' : 'case(s)'} (not in van stock)`,
             );
+            continue;
           }
 
           const unitQtyInCase =
@@ -753,9 +751,10 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             1;
           const freePieces = freeGoodPieces(good, unitQtyInCase);
           if (inventory.quantity < freePieces) {
-            throw new BadRequestException(
-              `Insufficient stock for free product ${label}. Available: ${inventory.quantity}, Required: ${freePieces}`,
+            freeGoodsNotGiven.push(
+              `${label}: need ${freePieces} pcs, available ${Math.max(0, Number(inventory.quantity) || 0)} pcs`,
             );
+            continue;
           }
 
           await this.inventoryService.updateOne(
@@ -784,6 +783,15 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
               transactionDate: doc.date,
             },
             session,
+          );
+        }
+
+        if (freeGoodsNotGiven.length) {
+          const note = `Free items not given (low stock): ${freeGoodsNotGiven.join('; ')}`;
+          await this.updateOne(
+            { saleId },
+            { remark: doc.remark ? `${doc.remark}\n${note}` : note },
+            { session },
           );
         }
 

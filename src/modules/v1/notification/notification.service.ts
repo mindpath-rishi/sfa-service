@@ -313,7 +313,7 @@ export class NotificationService extends MongoRepository<Notification> {
 
   async markRouteChangeRequestResolved(
     routeChangeRequestId: string,
-    status: 'APPROVED' | 'REJECTED',
+    status: 'APPROVED' | 'REJECTED' | 'CANCELLED',
   ) {
     await this.model.updateMany(
       {

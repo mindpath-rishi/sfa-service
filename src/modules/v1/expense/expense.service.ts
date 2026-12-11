@@ -53,6 +53,10 @@ import {
 } from 'src/shared/enums/expense.enums';
 import { IdGenerator } from 'src/shared/utils/id-generator.utils';
 
+import {
+  AppActivityDay,
+  AppActivityDaySchema,
+} from 'src/core/database/mongo/schema/app-activity-day.schema';
 import { EXPENSE } from './expense.constants';
 import {
   AssignEmployeeRateDto,
@@ -217,6 +221,7 @@ export class ExpenseService
   private readonly chargeModel: Model<HydratedDocument<WithdrawalCharge>>;
   private readonly employeeModel: Model<HydratedDocument<Employee>>;
   private readonly workSessionModel: Model<HydratedDocument<WorkSession>>;
+  private readonly activityDayModel: Model<HydratedDocument<AppActivityDay>>;
   private readonly routeSessionModel: Model<HydratedDocument<RouteSession>>;
   private readonly activityModel: Model<HydratedDocument<Activity>>;
 
@@ -240,6 +245,10 @@ export class ExpenseService
     this.workSessionModel = mongo.getModel<WorkSession>(
       WorkSession.name,
       WorkSessionSchema,
+    );
+    this.activityDayModel = mongo.getModel<AppActivityDay>(
+      AppActivityDay.name,
+      AppActivityDaySchema,
     );
     this.routeSessionModel = mongo.getModel<RouteSession>(
       RouteSession.name,
@@ -372,7 +381,8 @@ export class ExpenseService
       { lean: true },
     );
     if (!doc) throw new NotFoundException(EXPENSE.NOT_FOUND);
-    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data: doc };
+    const [data] = await this.withEmployeeMobile([doc]);
+    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data };
   }
 
   /* ======================================================
@@ -403,14 +413,15 @@ export class ExpenseService
     return {
       statusCode: HttpStatus.OK,
       message: EXPENSE.FETCHED,
-      data: result.items,
+      data: await this.withEmployeeMobile(result.items as any[]),
       meta: result.meta,
     };
   }
 
   async findTeamById(expenseId: string) {
     const doc = await this.getTeamExpense(expenseId);
-    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data: doc };
+    const [data] = await this.withEmployeeMobile([doc as any]);
+    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data };
   }
 
   async approveTeam(expenseId: string, dto: ExpenseDecisionDto) {
@@ -446,6 +457,36 @@ export class ExpenseService
   }
 
   /** Expense of a team member (404 if missing, 403 if not the caller's team) */
+  /**
+   * Requests created before the mobile number was stored (or for an employee
+   * whose number was added later) show the employee's current number instead.
+   */
+  private async withEmployeeMobile<
+    T extends { userId?: string; mobile?: string },
+  >(docs: T[]): Promise<T[]> {
+    const missing = [
+      ...new Set(
+        docs
+          .filter((doc) => !doc.mobile && doc.userId)
+          .map((doc) => doc.userId!),
+      ),
+    ];
+    if (!missing.length) return docs;
+
+    const employees = await this.employeeModel
+      .find({ employeeId: { $in: missing } })
+      .select('employeeId mobile')
+      .lean();
+    const mobileById = new Map(
+      employees.map((employee: any) => [employee.employeeId, employee.mobile]),
+    );
+    return docs.map((doc) =>
+      doc.mobile || !doc.userId || !mobileById.get(doc.userId)
+        ? doc
+        : { ...doc, mobile: mobileById.get(doc.userId) },
+    );
+  }
+
   private async getTeamExpense(expenseId: string) {
     const doc = await this.findOne({ expenseId }, { lean: true });
     if (!doc) throw new NotFoundException(EXPENSE.NOT_FOUND);
@@ -478,7 +519,7 @@ export class ExpenseService
     return {
       statusCode: HttpStatus.OK,
       message: EXPENSE.FETCHED,
-      data: result.items,
+      data: await this.withEmployeeMobile(result.items as any[]),
       meta: result.meta,
     };
   }
@@ -486,7 +527,8 @@ export class ExpenseService
   async findByExpenseId(expenseId: string) {
     const doc = await this.findOne({ expenseId }, { lean: true });
     if (!doc) throw new NotFoundException(EXPENSE.NOT_FOUND);
-    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data: doc };
+    const [data] = await this.withEmployeeMobile([doc as any]);
+    return { statusCode: HttpStatus.OK, message: EXPENSE.FETCHED, data };
   }
 
   async updateStatus(expenseId: string, dto: UpdateExpenseStatusDto) {
@@ -1206,7 +1248,8 @@ export class ExpenseService
    * from its start to its end (or now, if never ended).
    *  - salesman: present only on a day with a work session AND a Retailing
    *    activity, otherwise absent;
-   *  - other roles: a work session or a Retailing activity.
+   *  - other roles (manager, team leader, …): a work session, a Retailing
+   *    activity, or any day they used the app (app activity).
    */
   private async workedDays(
     userId: string,
@@ -1225,7 +1268,7 @@ export class ExpenseService
       ],
     });
 
-    const [sessions, retailing] = await Promise.all([
+    const [sessions, retailing, appDays] = await Promise.all([
       this.workSessionModel
         .find(overlaps('dayStartTime', 'dayEndTime'), {
           dayStartTime: 1,
@@ -1238,6 +1281,18 @@ export class ExpenseService
           { startTime: 1, endTime: 1 },
         )
         .lean<Pick<Activity, 'startTime' | 'endTime'>[]>(),
+      requireRetailing
+        ? Promise.resolve([])
+        : this.activityDayModel
+            .find(
+              {
+                userId,
+                firstActiveAt: { $lte: to },
+                lastActiveAt: { $gte: from },
+              },
+              { firstActiveAt: 1, lastActiveAt: 1 },
+            )
+            .lean<Pick<AppActivityDay, 'firstActiveAt' | 'lastActiveAt'>[]>(),
     ]);
 
     const now = new Date();
@@ -1266,7 +1321,10 @@ export class ExpenseService
     if (requireRetailing) {
       return new Set([...sessionDays].filter((d) => retailingDays.has(d)));
     }
-    return new Set([...sessionDays, ...retailingDays]);
+    const appActivityDays = coveredDays(
+      appDays.map((a) => [a.firstActiveAt, a.lastActiveAt] as const),
+    );
+    return new Set([...sessionDays, ...retailingDays, ...appActivityDays]);
   }
 
   /** Percentage of the slab whose range contains the base amount (0 if none). */

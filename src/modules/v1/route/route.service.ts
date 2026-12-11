@@ -1859,7 +1859,8 @@ export class RouteService extends MongoRepository<Route> {
     /* ======================================================
      * 2️⃣ PIPELINE
      * ====================================================== */
-    const pipeline: any[] = [
+    // Route → active mappings → customer, in route order. Cheap: no activity lookups.
+    const baseStages: any[] = [
       {
         $match: {
           routeId,
@@ -1921,6 +1922,10 @@ export class RouteService extends MongoRepository<Route> {
         },
       },
 
+      { $sort: { 'mappings.sequence': 1 } },
+    ];
+
+    const lastOrderStages: any[] = [
       /* ---------------- LAST ORDER ---------------- */
       {
         $lookup: {
@@ -1977,6 +1982,10 @@ export class RouteService extends MongoRepository<Route> {
         },
       },
 
+    ];
+
+    // Today's visits, sales and non-sales per outlet (the expensive lookups).
+    const activityStages: any[] = [
       /* ======================================================
        * VISITS
        * ====================================================== */
@@ -2424,47 +2433,9 @@ export class RouteService extends MongoRepository<Route> {
         },
       },
 
-      /* ---------------- SORT ---------------- */
-      {
-        $sort: {
-          sequence: 1,
-        },
-      },
+    ];
 
-      /* ---------------- FACET ---------------- */
-      {
-        $facet: {
-          data: [
-            ...listFilter,
-            {
-              $skip: (page - 1) * limit,
-            },
-            {
-              $limit: limit,
-            },
-
-            /**
-             * Remove summary-only fields from row response.
-             */
-            {
-              $project: {
-                allSaleItems: 0,
-                visitCountForSummary: 0,
-                productiveCallCountForSummary: 0,
-                nonProductiveCallCountForSummary: 0,
-                nonSaleCallCountForSummary: 0,
-              },
-            },
-          ],
-
-          meta: [
-            ...listFilter,
-            {
-              $count: 'total',
-            },
-          ],
-
-          summary: [
+    const summaryStages: any[] = [
             {
               $group: {
                 _id: null,
@@ -2576,21 +2547,89 @@ export class RouteService extends MongoRepository<Route> {
                 LPSC: 1,
               },
             },
-          ],
-        },
-      },
     ];
+
+    const rowProjection = {
+      $project: {
+        allSaleItems: 0,
+        visitCountForSummary: 0,
+        productiveCallCountForSummary: 0,
+        nonProductiveCallCountForSummary: 0,
+        nonSaleCallCountForSummary: 0,
+      },
+    };
+    const skip = (page - 1) * limit;
+    const customerSearch: PipelineStage[] = searchRegex
+      ? [
+          {
+            $match: {
+              $or: [
+                { 'customer.name': searchRegex },
+                { 'customer.ownerName': searchRegex },
+                { 'customer.phoneNumber': searchRegex },
+                { 'customer.customerId': searchRegex },
+              ],
+            },
+          },
+        ]
+      : [];
+    const filtersOnActivity = visitStatus === 'VISITED' || visitStatus === 'NOT_VISITED';
+
+    /**
+     * Without a visit-status filter, search + paginate on the cheap stages first
+     * and run the activity lookups only for the rows of this page. A visit-status
+     * filter needs the activity of every outlet, so it keeps the full pipeline.
+     */
+    const listPipeline: any[] = filtersOnActivity
+      ? [
+          ...baseStages,
+          ...lastOrderStages,
+          ...activityStages,
+          { $sort: { sequence: 1 } },
+          {
+            $facet: {
+              data: [...listFilter, { $skip: skip }, { $limit: limit }, rowProjection],
+              meta: [...listFilter, { $count: 'total' }],
+            },
+          },
+        ]
+      : [
+          ...baseStages,
+          ...customerSearch,
+          {
+            $facet: {
+              data: [
+                { $skip: skip },
+                { $limit: limit },
+                ...lastOrderStages,
+                ...activityStages,
+                { $sort: { sequence: 1 } },
+                rowProjection,
+              ],
+              meta: [{ $count: 'total' }],
+            },
+          },
+        ];
+
+    // The summary covers the whole route; only the first unfiltered page needs it.
+    const includeSummary = page === 1 && !search;
+    const summaryPipeline: any[] = [...baseStages, ...activityStages, ...summaryStages];
 
     /* ======================================================
      * 3️⃣ EXECUTE
      * ====================================================== */
-    const result = await this.model.aggregate(pipeline);
+    const [result, summaryResult] = await Promise.all([
+      this.model.aggregate(listPipeline).allowDiskUse(true),
+      includeSummary
+        ? this.model.aggregate(summaryPipeline).allowDiskUse(true)
+        : Promise.resolve([]),
+    ]);
 
     const data = result?.[0]?.data || [];
 
     const total = result?.[0]?.meta?.[0]?.total || 0;
 
-    const summary = result?.[0]?.summary?.[0] || {
+    const summary = summaryResult?.[0] || {
       totalOrderValue: 0,
       totalCases: 0,
       totalVisitedShop: 0,

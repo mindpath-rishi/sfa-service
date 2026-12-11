@@ -263,6 +263,48 @@ export class RouteChangeRequestService extends MongoRepository<RouteChangeReques
     };
   }
 
+  /** The salesman withdraws their own pending request. */
+  async cancel(routeChangeRequestId: string) {
+    const request = await this.findOne({ routeChangeRequestId });
+    if (!request) {
+      throw new NotFoundException(ROUTE_CHANGE_REQUEST.NOT_FOUND);
+    }
+    if (request.userId !== RequestContextStore.getStore()?.userId) {
+      throw new BadRequestException(
+        'You can only cancel your own route change request',
+      );
+    }
+    if (request.status !== RouteChangeRequestStatus.PENDING) {
+      throw new BadRequestException('Route change request is already resolved');
+    }
+
+    const updated = await this.resolve(
+      request,
+      RouteChangeRequestStatus.CANCELLED,
+    );
+
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Route change request cancelled',
+      data: updated,
+    };
+  }
+
+  /** The salesman's pending request for a work session (null when none). */
+  async findPendingForSession(workSessionId: string) {
+    const userId = RequestContextStore.getStore()?.userId;
+    const request = await this.findOne({
+      workSessionId,
+      userId,
+      status: RouteChangeRequestStatus.PENDING,
+    });
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Pending route change request fetched',
+      data: request ?? null,
+    };
+  }
+
   private async getPendingForManager(routeChangeRequestId: string) {
     const request = await this.findOne({ routeChangeRequestId });
     if (!request) {
@@ -288,7 +330,8 @@ export class RouteChangeRequestService extends MongoRepository<RouteChangeReques
     request: RouteChangeRequest,
     status:
       | RouteChangeRequestStatus.APPROVED
-      | RouteChangeRequestStatus.REJECTED,
+      | RouteChangeRequestStatus.REJECTED
+      | RouteChangeRequestStatus.CANCELLED,
     approvedRouteSessionId?: string,
   ) {
     const updated = await this.updateOne(

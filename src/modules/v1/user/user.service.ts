@@ -282,7 +282,7 @@ export class UserService extends MongoRepository<User> {
         status: 'ACTIVE',
         isDeleted: { $ne: true },
       })
-      .select('positionId roleId reportTo offlineAccessAllowed')
+      .select('positionId name roleId reportTo offlineAccessAllowed')
       .lean();
     const reportingPosition = position?.reportTo
       ? await this.positionModel
@@ -452,6 +452,8 @@ export class UserService extends MongoRepository<User> {
         profile: {
           ...profile.toObject(),
           offlineAccessAllowed: position.offlineAccessAllowed === true,
+          positionId: position.positionId,
+          positionName: (position as any).name,
           roleId,
           manager: reportingEmployee?.name,
           managerName: reportingEmployee?.name,
@@ -459,6 +461,7 @@ export class UserService extends MongoRepository<User> {
         },
         role: role.name,
         roleId,
+        positionId: position.positionId,
         vanId,
       },
       message: USER.LOGIN,

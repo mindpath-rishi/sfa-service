@@ -102,6 +102,9 @@ export const dayBounds = (date: string) => {
 };
 
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
+/** A gap longer than this before leaving a stop means tracking was off. */
+const STOP_DEPARTURE_MAX_GAP_MS = 2 * 60 * 60 * 1000;
+
 const minutesBetween = (a: Date, b: Date) =>
   (b.getTime() - a.getTime()) / 60000;
 
@@ -714,13 +717,24 @@ export class DayRouteService {
         break;
       }
       const last = points[lastIn];
-      const minutes = minutesBetween(anchor.capturedAt, last.capturedAt);
+      // Standing still saves almost no route points (only unsaved "still
+      // here" pings), so the stop lasts until the first point outside it, the
+      // moment the user left, not until the last saved point inside it. A
+      // very long gap means tracking was off, so it is not counted as the stop.
+      const departure = j < points.length ? points[j] : null;
+      const leftAt =
+        departure &&
+        departure.capturedAt.getTime() - last.capturedAt.getTime() <=
+          STOP_DEPARTURE_MAX_GAP_MS
+          ? departure.capturedAt
+          : last.capturedAt;
+      const minutes = minutesBetween(anchor.capturedAt, leftAt);
       if (minutes >= STOP_MIN_MINUTES) {
         stops.push({
           latitude: sumLat / count,
           longitude: sumLng / count,
           start: anchor.capturedAt.toISOString(),
-          end: last.capturedAt.toISOString(),
+          end: leftAt.toISOString(),
           durationMinutes: minutes,
         });
         i = lastIn + 1;

@@ -94,6 +94,7 @@ describe('ExpenseService', () => {
   let rates: RateRow[];
   let slabs: { minAmount: number; maxAmount: number; chargePercent: number }[];
   let sessions: { userId: string; dayStartTime: Date; dayEndTime?: Date }[];
+  let appDays: { userId: string; firstActiveAt: Date; lastActiveAt: Date }[];
   let activities: {
     userId: string;
     name: string;
@@ -167,6 +168,7 @@ describe('ExpenseService', () => {
       { minAmount: 1001, maxAmount: 5000, chargePercent: 3 },
     ];
     sessions = [];
+    appDays = [];
     activities = [];
     routeSessions = [];
     expenses = [];
@@ -303,7 +305,26 @@ describe('ExpenseService', () => {
       ),
     };
 
+    const activityDayModel = {
+      find: jest.fn(
+        (f: {
+          userId: string;
+          firstActiveAt: { $lte: Date };
+          lastActiveAt: { $gte: Date };
+        }) =>
+          chain(
+            appDays.filter(
+              (a) =>
+                a.userId === f.userId &&
+                +a.firstActiveAt <= +f.firstActiveAt.$lte &&
+                +a.lastActiveAt >= +f.lastActiveAt.$gte,
+            ),
+          ),
+      ),
+    };
+
     const models: Record<string, unknown> = {
+      AppActivityDay: activityDayModel,
       Expense: {},
       ExpenseRate: rateModel,
       WithdrawalCharge: chargeModel,
@@ -721,6 +742,36 @@ describe('ExpenseService', () => {
       );
       const { data } = await run(() => service.preview(), USER, 'MANAGER');
       expect(data.adjustedDates).toEqual([PREV_SAT]);
+    });
+
+    it('counts a manager present on days they only used the app', async () => {
+      previousCycle();
+      appDays.push(
+        ...[
+          PREV_MON,
+          d(2026, 11, 17),
+          d(2026, 11, 18),
+          d(2026, 11, 19),
+          d(2026, 11, 20),
+        ].map((day) => ({
+          userId: USER,
+          firstActiveAt: new Date(+day + 10 * 3600e3),
+          lastActiveAt: new Date(+day + 12 * 3600e3),
+        })),
+      );
+      const { data } = await run(() => service.preview(), USER, 'MANAGER');
+      expect(data.adjustedDates).toEqual([PREV_SAT]);
+    });
+
+    it('does not count app use alone as present for a salesman', async () => {
+      previousCycle();
+      appDays.push({
+        userId: USER,
+        firstActiveAt: new Date(+PREV_MON + 10 * 3600e3),
+        lastActiveAt: new Date(+PREV_MON + 12 * 3600e3),
+      });
+      const { data } = await run(() => service.preview());
+      expect(data.adjustedDates).toContainEqual(PREV_MON);
     });
 
     it('refuses a cycle earlier than one already raised', async () => {

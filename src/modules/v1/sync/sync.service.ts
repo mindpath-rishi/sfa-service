@@ -327,6 +327,14 @@ export const SYNC_RESOLUTIONS_COLLECTION = 'offline_sync_resolutions';
 
 export type SyncResolutionAction = 'APPLY_CLIENT' | 'DISCARD';
 
+/** An offline record the server refuses by business rule (not a transient error). */
+export class OfflineRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OfflineRejectedError';
+  }
+}
+
 @Injectable()
 export class SyncService {
   private readonly logger = new Logger(SyncService.name);
@@ -356,7 +364,9 @@ export class SyncService {
     const quantity = toFiniteNumber(payload.quantity);
 
     if (!transactionId || !productId || !vanId || quantity <= 0) {
-      throw new Error('Offline sale transaction has invalid stock details');
+      throw new OfflineRejectedError(
+        'Offline sale transaction has invalid stock details',
+      );
     }
 
     const inventories = this.connection.collection('inventories');
@@ -386,8 +396,12 @@ export class SyncService {
         inventory.appliedOfflineTransactionIds.includes(transactionId);
       if (!alreadyApplied) {
         if (!inventory)
-          throw new Error(`Inventory not found for product: ${productId}`);
-        throw new Error(
+          throw new OfflineRejectedError(
+            `Inventory not found for product: ${productId}`,
+          );
+        // Stock never goes below zero: the sale is refused for good and
+        // waits in Sync Issues for an admin to resolve.
+        throw new OfflineRejectedError(
           `Insufficient stock for product ${productId}. Available: ${toFiniteNumber(inventory.quantity)}, Required: ${quantity}`,
         );
       }
@@ -474,6 +488,53 @@ export class SyncService {
         { projection: { offlineAccessAllowed: 1 } },
       );
     return position?.offlineAccessAllowed === true;
+  }
+
+  /**
+   * Offline orders from phones that never received a positionId carry an empty
+   * position in their hierarchy snapshot: fill it from the active position.
+   */
+  private async fillOfflineOrderPosition(
+    payload: Record<string, unknown>,
+    ownerId: string,
+  ) {
+    const hierarchy = Array.isArray(payload.positionHierarchy)
+      ? (payload.positionHierarchy as Record<string, unknown>[])
+      : [];
+    const missing =
+      !hierarchy.length ||
+      hierarchy.some(
+        (level) => level?.employeeId === ownerId && !level?.positionId,
+      );
+    if (!missing) return;
+
+    const position = await this.connection
+      .collection('position_master')
+      .findOne(
+        { employeeId: ownerId, status: 'ACTIVE', isDeleted: { $ne: true } },
+        { projection: { positionId: 1, name: 1 } },
+      );
+    if (!position?.positionId) return;
+
+    payload.positionHierarchy = hierarchy.length
+      ? hierarchy.map((level) =>
+          level?.employeeId === ownerId && !level?.positionId
+            ? {
+                ...level,
+                positionId: position.positionId,
+                positionName:
+                  level.positionName || position.name || position.positionId,
+              }
+            : level,
+        )
+      : [
+          {
+            level: 1,
+            positionId: position.positionId,
+            positionName: position.name || position.positionId,
+            employeeId: ownerId,
+          },
+        ];
   }
 
   private async notifyManagerOfOfflineOutlet(
@@ -752,7 +813,10 @@ export class SyncService {
           ...this.lastThreeMonthsFilter('startTime'),
         };
       case 'nonSales':
-        return { employeeId: ownerId };
+        return {
+          employeeId: ownerId,
+          ...this.lastThreeMonthsFilter('createdAt'),
+        };
       case 'salesmen':
         return { employeeId: ownerId };
       case 'stock':
@@ -1231,6 +1295,7 @@ export class SyncService {
           // source for position and reporting-chain details.
           payload.employeeId = ownerId;
           delete payload.employees;
+          await this.fillOfflineOrderPosition(payload, ownerId);
         }
         const businessId = idField
           ? (payload[idField] ?? operation.localId)
@@ -1702,6 +1767,9 @@ export class SyncService {
           localId: operation.localId,
           success: false,
           error: message,
+          // Final business rule refusal: retrying cannot succeed until an
+          // admin resolves it in Sync Issues.
+          ...(error instanceof OfflineRejectedError ? { rejected: true } : {}),
         });
       }
     }

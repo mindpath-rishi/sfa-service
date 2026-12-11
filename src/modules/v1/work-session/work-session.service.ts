@@ -1247,11 +1247,48 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
         },
       },
 
+      /* ===== 8b. PENDING ROUTE CHANGE REQUEST ===== */
+      {
+        $lookup: {
+          from: 'route_change_requests',
+          let: { wsId: '$workSessionId' },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ['$workSessionId', '$$wsId'] },
+                status: 'PENDING',
+                isDeleted: { $ne: true },
+              },
+            },
+            { $sort: { createdAt: -1 } },
+            { $limit: 1 },
+            {
+              $project: {
+                _id: 0,
+                routeChangeRequestId: 1,
+                status: 1,
+                currentRouteId: 1,
+                currentRouteName: 1,
+                requestedRouteId: 1,
+                requestedRouteName: 1,
+                totalShops: 1,
+                reason: 1,
+                createdAt: 1,
+              },
+            },
+          ],
+          as: 'pendingRouteChangeRequest',
+        },
+      },
+
       /* ===== 9. FINAL RESPONSE ===== */
       {
         $project: {
           _id: 0,
           type: 'WORK_SESSION',
+          pendingRouteChangeRequest: {
+            $ifNull: [{ $arrayElemAt: ['$pendingRouteChangeRequest', 0] }, null],
+          },
           workSessionId: 1,
           userId: 1,
           status: 1,

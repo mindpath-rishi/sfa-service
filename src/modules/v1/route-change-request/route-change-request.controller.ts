@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
@@ -32,6 +33,22 @@ export class RouteChangeRequestController {
   })
   create(@Body() dto: CreateRouteChangeRequestDto) {
     return this.service.create(dto);
+  }
+
+  @Permissions('ROUTE_SESSION_CREATE')
+  @Get('pending/:workSessionId')
+  @ApiOperation({ summary: "The salesman's pending route change request" })
+  @ApiParam({ name: 'workSessionId' })
+  pending(@Param('workSessionId') workSessionId: string) {
+    return this.service.findPendingForSession(workSessionId);
+  }
+
+  @Permissions('ROUTE_SESSION_CREATE')
+  @Patch(':routeChangeRequestId/cancel')
+  @ApiOperation({ summary: 'Cancel your own pending route change request' })
+  @ApiParam({ name: 'routeChangeRequestId' })
+  cancel(@Param('routeChangeRequestId') id: string) {
+    return this.service.cancel(id);
   }
 
   @Permissions('ROUTE_SESSION_UPDATE')
