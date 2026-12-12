@@ -96,6 +96,14 @@ import type { ProductPerformanceReportQueryDto } from '../report/dto/timeline-re
 import type { VehicleBreakdownReportQueryDto } from '../report/dto/timeline-report-query.dto';
 import { ProductCategory } from 'src/core/database/mongo/schema/product-category';
 import { Market } from 'src/core/database/mongo/schema/market.schema';
+import {
+  simplifyTrail,
+  stationarySince,
+} from '../live-location/path-compact';
+
+/** List trails: drop fixes the map would skip, then simplify (metres) */
+const LIST_TRAIL_MAX_ACCURACY_M = 100;
+const LIST_TRAIL_TOLERANCE_M = 8;
 
 const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 const DEFAULT_EMPLOYEE_PASSWORD = 'Sfa@2026';
@@ -11897,8 +11905,11 @@ export class EmployeeService extends MongoRepository<Employee> {
       date?: string;
       startDate?: string;
       endDate?: string;
+      /** Simplified trails, no duplicate flat routePath (MIS list view) */
+      compact?: string | boolean;
     } = {},
   ) {
+    const compact = query.compact === true || query.compact === 'true' || query.compact === '1';
     const store = RequestContextStore.getStore();
 
     const managerId = store?.userId;
@@ -11983,10 +11994,30 @@ export class EmployeeService extends MongoRepository<Employee> {
 
     const livePositions = await this.positionModel
       .find({ employeeId: { $in: employeeIds } })
-      .select('employeeId roleId')
+      .select('employeeId roleId vanIds')
       .lean();
     const liveRoleIdByEmployeeId = new Map(
       livePositions.map((position) => [position.employeeId, position.roleId]),
+    );
+
+    // Van mapped on the Position master: shown when today's session has none
+    const mappedVanIds = [
+      ...new Set(livePositions.flatMap((position) => position.vanIds ?? [])),
+    ];
+    const mappedVans = mappedVanIds.length
+      ? await this.vanModel
+          .find({ vanId: { $in: mappedVanIds }, isDeleted: { $ne: true } })
+          .select('vanId name vanNumber')
+          .lean()
+      : [];
+    const vanById = new Map(mappedVans.map((van) => [van.vanId, van]));
+    const mappedVanByEmployeeId = new Map(
+      livePositions.map((position) => [
+        position.employeeId,
+        (position.vanIds ?? [])
+          .map((vanId) => vanById.get(vanId))
+          .find(Boolean) ?? null,
+      ]),
     );
 
     /**
@@ -12117,6 +12148,24 @@ export class EmployeeService extends MongoRepository<Employee> {
         ? routePath[routePath.length - 1]
         : null;
 
+      // Path fields: full in the legacy shape; compact sends simplified
+      // per-session trails only (the client derives the flat routePath).
+      const pathFields = compact
+        ? {
+            routePaths: routePaths.map((path) =>
+              simplifyTrail(
+                path.filter(
+                  (point): point is NonNullable<typeof point> =>
+                    point != null &&
+                    (point.accuracy == null ||
+                      point.accuracy <= LIST_TRAIL_MAX_ACCURACY_M),
+                ),
+                LIST_TRAIL_TOLERANCE_M,
+              ),
+            ),
+          }
+        : { routePath, routePaths };
+
       return {
         employeeId,
         employeeName: employee.name,
@@ -12126,15 +12175,33 @@ export class EmployeeService extends MongoRepository<Employee> {
 
         status: latestSession?.status || 'OFFLINE',
 
-        vanId: latestSession?.vanId || null,
-        vanName: latestSession?.vanName || null,
+        ...(() => {
+          if (latestSession?.vanId) {
+            return {
+              vanId: latestSession.vanId,
+              vanName: latestSession.vanName || null,
+              vanSource: 'session' as const,
+            };
+          }
+          const mapped = mappedVanByEmployeeId.get(employeeId);
+          return mapped
+            ? {
+                vanId: mapped.vanId,
+                vanName: mapped.name || mapped.vanNumber || null,
+                vanSource: 'mapped' as const,
+              }
+            : { vanId: null, vanName: null, vanSource: null };
+        })(),
 
         dayStartTime: userSessions[0]?.dayStartTime || null,
         dayEndTime: latestSession?.dayEndTime || null,
 
         location,
-        routePath,
-        routePaths,
+        ...pathFields,
+        stationarySince:
+          String(latestSession?.status || '').toUpperCase() === 'ACTIVE'
+            ? stationarySince(routePath as any[])
+            : null,
         device: deviceByUser.get(employeeId) ?? null,
       };
     });

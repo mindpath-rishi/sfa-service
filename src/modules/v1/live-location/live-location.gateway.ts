@@ -11,6 +11,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { Public } from 'src/core/decorators/public.decorator';
+import { isBackOfficeUser } from 'src/core/guards/back-office-only.guard';
 import { JwtPayload } from 'src/shared/interfaces/jwt-payload.interface';
 import { TrackLiveLocationDto } from './dto/track-live-location.dto';
 import { LiveLocationService } from './live-location.service';
@@ -63,7 +64,13 @@ export class LiveLocationGateway implements OnGatewayConnection, OnModuleInit {
 
   @SubscribeMessage('live-location:subscribe')
   subscribe(@ConnectedSocket() client: Socket) {
-    if (!client.data.auth?.sub) return { success: false, statusCode: 401 };
+    const auth = client.data.auth as JwtPayload | undefined;
+    if (!auth?.sub) return { success: false, statusCode: 401 };
+    // Same audience as GET /employee/manager/live-locations (@BackOfficeOnly):
+    // field users must never receive other users' positions.
+    if (!isBackOfficeUser(auth.role, auth.roleId)) {
+      return { success: false, statusCode: 403 };
+    }
     void client.join(MANAGER_ROOM);
     return { success: true, statusCode: 200 };
   }
