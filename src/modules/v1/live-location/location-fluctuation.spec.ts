@@ -1,6 +1,7 @@
 import {
   classifyFix,
   isSpike,
+  refineHeldPosition,
   removeFluctuations,
   type Fix,
 } from './location-fluctuation';
@@ -93,5 +94,38 @@ describe('stale out-and-back fix', () => {
     expect(removeFluctuations(fixes).map((fix) => fix.lat)).toEqual([
       22.77134, 22.77134,
     ]);
+  });
+});
+
+describe('held position refinement (arrive on the road, walk indoors)', () => {
+  const road = { lat: -15.4, lng: 28.3 };
+  // ~10 m north of the road fix
+  const home = { lat: road.lat + 0.00009, lng: road.lng };
+
+  it('needs a few held fixes before moving the place', () => {
+    expect(
+      refineHeldPosition([
+        { ...home, acc: 15 },
+        { ...home, acc: 15 },
+      ]),
+    ).toBeNull();
+  });
+
+  it('settles on the indoor place instead of the arrival fix', () => {
+    const t0 = Date.UTC(2026, 11, 12, 10);
+    const fixes = [
+      { ...road, acc: 5, spd: 0, t: t0 },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        lat: home.lat + (i % 2 ? 0.00001 : -0.00001),
+        lng: home.lng,
+        acc: 15,
+        spd: 0,
+        t: t0 + (i + 1) * 30_000,
+      })),
+    ];
+    const out = removeFluctuations(fixes);
+    const last = out[out.length - 1];
+    const metersFromHome = Math.abs(last.lat - home.lat) * 111_320;
+    expect(metersFromHome).toBeLessThan(2);
   });
 });

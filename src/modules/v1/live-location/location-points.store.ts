@@ -31,8 +31,11 @@ import { accuracyLimitFor } from './location-drift';
 import {
   classifyFix,
   FLUCTUATION,
+  HOLD_REFINE_MAX_SAMPLES,
   isSpike,
+  refineHeldPosition,
   type Fix,
+  type HoldSample,
 } from './location-fluctuation';
 
 export const POINTS_COLLECTION = 'live_location_points';
@@ -97,6 +100,8 @@ type FilterState = {
   seenAt: number;
   /** Far jump held back until the next fix shows if it was a GPS spike */
   suspect?: StoredPoint;
+  /** Raw fixes of the current hold (standing still), to refine its place */
+  holdSamples?: HoldSample[];
 };
 
 const asFix = (p: StoredPoint): Fix => ({
@@ -216,14 +221,23 @@ function feed(
     state.seenAt = seenAt;
     return { state, store };
   }
+  let holdSamples: HoldSample[] | undefined;
   if (verdict.action === 'hold') {
-    // Hold the last real position (and its accuracy)
-    point.lat = last.lat;
-    point.lng = last.lng;
-    if (last.acc != null) point.acc = last.acc;
+    // Hold the place: the last real position until enough held fixes refine it
+    holdSamples = [
+      ...(state.holdSamples ?? []),
+      { lat: point.lat, lng: point.lng, acc: point.acc },
+    ].slice(-HOLD_REFINE_MAX_SAMPLES);
+    const refined = refineHeldPosition(holdSamples);
+    point.lat = refined?.lat ?? last.lat;
+    point.lng = refined?.lng ?? last.lng;
+    const acc = refined && refined.acc != null ? refined.acc : last.acc;
+    if (acc != null) point.acc = acc;
     else delete point.acc;
   }
   const accepted = accept(state, point, seenAt);
+  // accept() may start a fresh state: the hold (or its end) is set here
+  accepted.state.holdSamples = holdSamples;
   return { state: accepted.state, store: [...store, ...accepted.store] };
 }
 

@@ -190,12 +190,56 @@ export function isSpike(last: Fix, suspect: Fix, next: Fix) {
 }
 
 /**
+ * Refines a held position from the raw fixes seen while standing still.
+ *
+ * A hold copies the last real fix, so without this the place is frozen at
+ * the fix taken on arrival: typically on the road (clear sky, good accuracy)
+ * just before walking indoors. Indoor fixes are less accurate, never beat it,
+ * and are all held, so the user showed on the road for as long as they
+ * stayed. After a few held fixes the place becomes their accuracy-weighted
+ * centre (recent ones only), which converges on where the phone really is.
+ */
+export const HOLD_REFINE_MIN_SAMPLES = 3;
+export const HOLD_REFINE_MAX_SAMPLES = 20;
+export type HoldSample = { lat: number; lng: number; acc?: number | null };
+
+export function refineHeldPosition(
+  samples: HoldSample[],
+): { lat: number; lng: number; acc?: number } | null {
+  if (samples.length < HOLD_REFINE_MIN_SAMPLES) return null;
+  const recent = samples.slice(-HOLD_REFINE_MAX_SAMPLES);
+  let weightSum = 0;
+  let lat = 0;
+  let lng = 0;
+  const accuracies: number[] = [];
+  for (const sample of recent) {
+    const acc = Number(sample.acc);
+    const valid = Number.isFinite(acc) && acc > 0;
+    if (valid) accuracies.push(acc);
+    const weight = 1 / Math.max(valid ? acc : 20, 3) ** 2;
+    weightSum += weight;
+    lat += sample.lat * weight;
+    lng += sample.lng * weight;
+  }
+  accuracies.sort((a, b) => a - b);
+  const median = accuracies.length
+    ? accuracies[Math.floor(accuracies.length / 2)]
+    : undefined;
+  return {
+    lat: lat / weightSum,
+    lng: lng / weightSum,
+    ...(median != null && { acc: Math.round(median) }),
+  };
+}
+
+/**
  * Batch version for stored / historical points: returns the fixes that are
  * real positions (fluctuations dropped, held fixes moved onto the held place).
  */
 export function removeFluctuations<T extends Fix>(fixes: T[]): T[] {
   const out: T[] = [];
   let suspect: T | null = null;
+  let holdSamples: HoldSample[] = [];
   for (const raw of fixes) {
     const point = { ...raw };
     let last = out[out.length - 1];
@@ -218,9 +262,13 @@ export function removeFluctuations<T extends Fix>(fixes: T[]): T[] {
       continue;
     }
     if (verdict.action === 'hold') {
-      point.lat = last.lat;
-      point.lng = last.lng;
-      point.acc = last.acc;
+      holdSamples.push({ lat: point.lat, lng: point.lng, acc: point.acc });
+      const refined = refineHeldPosition(holdSamples);
+      point.lat = refined?.lat ?? last.lat;
+      point.lng = refined?.lng ?? last.lng;
+      point.acc = refined && refined.acc != null ? refined.acc : last.acc;
+    } else {
+      holdSamples = [];
     }
     out.push(point);
   }
