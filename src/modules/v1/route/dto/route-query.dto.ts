@@ -1,9 +1,17 @@
 import { RouteStatus } from 'src/shared/enums/route.enums';
 
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsEnum, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
 import { PaginationDto } from 'src/shared/dto/pagination.dto';
+
+export const ROUTE_CUSTOMER_TABS = [
+  'visited',
+  'not_visited',
+  'no_order',
+  'no_order_30d',
+] as const;
+export type RouteCustomerTab = (typeof ROUTE_CUSTOMER_TABS)[number];
 
 /**
  * RouteQueryDto
@@ -114,4 +122,31 @@ export class RouteCustomerQueryDto extends PaginationDto {
   })
   @IsOptional()
   customerIds?: string[];
+
+  @ApiPropertyOptional({
+    description: "Today's visit tab, applied on the server before paging",
+    enum: ROUTE_CUSTOMER_TABS,
+    example: 'not_visited',
+  })
+  @IsOptional()
+  @IsIn(ROUTE_CUSTOMER_TABS)
+  tab?: RouteCustomerTab;
+
+  @ApiPropertyOptional({
+    description: 'Comma-separated customer statuses (any of)',
+    example: 'ACTIVE,VERIFICATION_PENDING',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Z_]+(,[A-Z_]+)*$/)
+  statuses?: string;
+
+  @ApiPropertyOptional({
+    description: "Comma-separated today's visit statuses (any of): COMPLETED, NOT_VISITED",
+    example: 'NOT_VISITED',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^(COMPLETED|NOT_VISITED)(,(COMPLETED|NOT_VISITED))*$/)
+  visitStatuses?: string;
 }

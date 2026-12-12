@@ -1806,7 +1806,16 @@ export class RouteService extends MongoRepository<Route> {
       status,
       routeSessionId,
       visitStatus,
+      tab,
     } = query;
+    const parseList = (value?: string) =>
+      (value ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+    // `statuses` (any of) supersedes the single legacy `status`
+    const statusList = parseList(query.statuses ?? status);
+    const visitStatusList = parseList(query.visitStatuses);
 
     /**
      * Search + visit filter narrow only the returned rows and their count.
@@ -1817,25 +1826,30 @@ export class RouteService extends MongoRepository<Route> {
     const searchRegex = search
       ? { $regex: escapeRegex(search), $options: 'i' }
       : null;
-    const listFilter: PipelineStage[] = [
-      ...(searchRegex
-        ? [
-            {
-              $match: {
-                $or: [
-                  { name: searchRegex },
-                  { ownerName: searchRegex },
-                  { phoneNumber: searchRegex },
-                  { customerId: searchRegex },
-                ],
-              },
-            },
-          ]
-        : []),
-      ...(visitStatus === 'VISITED' || visitStatus === 'NOT_VISITED'
-        ? [{ $match: { isVisited: visitStatus === 'VISITED' } }]
-        : []),
-    ];
+    /**
+     * Filters on today's activity (tab, visit status). They need the visit,
+     * sale and last-order lookups of every outlet, so they run after those.
+     */
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const lastOrderAsDate = {
+      $convert: { input: '$lastOrderDate', to: 'date', onError: null, onNull: null },
+    };
+    // Same rule as the app: no order ever, or the last one is 30+ days old
+    const noRecentOrder = {
+      $or: [{ $eq: [lastOrderAsDate, null] }, { $lt: [lastOrderAsDate, thirtyDaysAgo] }],
+    };
+    const activityMatches: Record<string, any>[] = [];
+    if (tab === 'visited') activityMatches.push({ isVisited: true });
+    if (tab === 'not_visited') activityMatches.push({ isVisited: false });
+    if (tab === 'no_order') activityMatches.push({ isVisited: true, hasSale: false });
+    if (tab === 'no_order_30d') activityMatches.push({ $expr: noRecentOrder });
+    const wantsVisited = visitStatusList.includes('COMPLETED');
+    const wantsNotVisited = visitStatusList.includes('NOT_VISITED');
+    if (wantsVisited !== wantsNotVisited) activityMatches.push({ isVisited: wantsVisited });
+    if (visitStatus === 'VISITED' || visitStatus === 'NOT_VISITED') {
+      activityMatches.push({ isVisited: visitStatus === 'VISITED' });
+    }
+    const activityFilter: PipelineStage[] = activityMatches.map((match) => ({ $match: match }));
 
     /* ======================================================
      * 1️⃣ VALIDATE ROUTE
@@ -1859,6 +1873,9 @@ export class RouteService extends MongoRepository<Route> {
     /* ======================================================
      * 2️⃣ PIPELINE
      * ====================================================== */
+    const statusMatch: PipelineStage[] = statusList.length
+      ? [{ $match: { 'customer.status': { $in: statusList } } }]
+      : [];
     // Route → active mappings → customer, in route order. Cheap: no activity lookups.
     const baseStages: any[] = [
       {
@@ -1912,15 +1929,7 @@ export class RouteService extends MongoRepository<Route> {
       },
 
       /* ---------------- FILTER ---------------- */
-      {
-        $match: {
-          ...(status
-            ? {
-                'customer.status': status,
-              }
-            : {}),
-        },
-      },
+      ...statusMatch,
 
       { $sort: { 'mappings.sequence': 1 } },
     ];
@@ -2573,7 +2582,7 @@ export class RouteService extends MongoRepository<Route> {
           },
         ]
       : [];
-    const filtersOnActivity = visitStatus === 'VISITED' || visitStatus === 'NOT_VISITED';
+    const filtersOnActivity = activityFilter.length > 0;
 
     /**
      * Without a visit-status filter, search + paginate on the cheap stages first
@@ -2583,13 +2592,15 @@ export class RouteService extends MongoRepository<Route> {
     const listPipeline: any[] = filtersOnActivity
       ? [
           ...baseStages,
+          ...customerSearch,
           ...lastOrderStages,
           ...activityStages,
+          ...activityFilter,
           { $sort: { sequence: 1 } },
           {
             $facet: {
-              data: [...listFilter, { $skip: skip }, { $limit: limit }, rowProjection],
-              meta: [...listFilter, { $count: 'total' }],
+              data: [{ $skip: skip }, { $limit: limit }, rowProjection],
+              meta: [{ $count: 'total' }],
             },
           },
         ]
@@ -2611,9 +2622,37 @@ export class RouteService extends MongoRepository<Route> {
           },
         ];
 
-    // The summary covers the whole route; only the first unfiltered page needs it.
+    /**
+     * Page 1 (no search) also carries the whole-route summary and the tab /
+     * filter counts. Both ignore every filter, so tab and chip counts stay put
+     * while the user switches between them; one pass over the route.
+     */
     const includeSummary = page === 1 && !search;
-    const summaryPipeline: any[] = [...baseStages, ...activityStages, ...summaryStages];
+    const routeStages = baseStages.filter((stage) => !statusMatch.includes(stage));
+    const summaryPipeline: any[] = [
+      ...routeStages,
+      ...lastOrderStages,
+      ...activityStages,
+      {
+        $facet: {
+          summary: summaryStages,
+          totals: [
+            {
+              $group: {
+                _id: null,
+                total: { $sum: 1 },
+                visited: { $sum: { $cond: ['$isVisited', 1, 0] } },
+                noOrder: {
+                  $sum: { $cond: [{ $and: ['$isVisited', { $not: ['$hasSale'] }] }, 1, 0] },
+                },
+                noOrder30d: { $sum: { $cond: [noRecentOrder, 1, 0] } },
+              },
+            },
+          ],
+          byStatus: [{ $group: { _id: '$customer.status', count: { $sum: 1 } } }],
+        },
+      },
+    ];
 
     /* ======================================================
      * 3️⃣ EXECUTE
@@ -2629,7 +2668,24 @@ export class RouteService extends MongoRepository<Route> {
 
     const total = result?.[0]?.meta?.[0]?.total || 0;
 
-    const summary = summaryResult?.[0] || {
+    const facets = summaryResult?.[0];
+    const totals = facets?.totals?.[0];
+    const counts = includeSummary
+      ? {
+          total: totals?.total ?? 0,
+          visited: totals?.visited ?? 0,
+          notVisited: (totals?.total ?? 0) - (totals?.visited ?? 0),
+          noOrder: totals?.noOrder ?? 0,
+          noOrder30d: totals?.noOrder30d ?? 0,
+          byStatus: Object.fromEntries(
+            (facets?.byStatus ?? [])
+              .filter((row: { _id?: string }) => row._id)
+              .map((row: { _id: string; count: number }) => [row._id, row.count]),
+          ),
+        }
+      : undefined;
+
+    const summary = facets?.summary?.[0] || {
       totalOrderValue: 0,
       totalCases: 0,
       totalVisitedShop: 0,
@@ -2649,6 +2705,8 @@ export class RouteService extends MongoRepository<Route> {
       data: {
         data,
         summary,
+        // Page 1 without search only: whole-route tab / filter counts
+        ...(counts ? { counts } : {}),
       },
 
       meta: {
