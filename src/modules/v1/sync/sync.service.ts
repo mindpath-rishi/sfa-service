@@ -47,6 +47,9 @@ export const COLLECTIONS = {
   vanDailyStock: 'van_daily_stock',
   vanErpClosing: 'van_erp_closing',
   inventoryTransactions: 'inventory_transactions',
+  // Read-only: the salesman's van top-up requests with their items embedded,
+  // so the top-up list and detail work offline. Keep last (cursor = index).
+  topups: 'van_inventory_topup',
 } as const;
 
 export const ENTITY_ID_FIELDS: Record<keyof typeof COLLECTIONS, string> = {
@@ -83,6 +86,7 @@ export const ENTITY_ID_FIELDS: Record<keyof typeof COLLECTIONS, string> = {
   vanDailyStock: 'vanDailyStockId',
   vanErpClosing: 'stockId',
   inventoryTransactions: 'transactionId',
+  topups: 'vanInventoryTopupId',
 };
 
 const MASTER_ENTITIES = new Set([
@@ -101,6 +105,7 @@ const MASTER_ENTITIES = new Set([
   'schemes',
   'targets',
   'vanErpClosing',
+  'topups',
 ]);
 
 const WRITABLE_ENTITIES = new Set([
@@ -148,6 +153,7 @@ const ENTITY_DATE_FIELDS: Partial<Record<keyof typeof COLLECTIONS, string[]>> =
     vanDailyStock: ['date'],
     vanErpClosing: ['date', 'closeDate', 'modifiedDate', 'createdDate'],
     inventoryTransactions: ['transactionDate'],
+    topups: ['date'],
   };
 type SyncScope = {
   vanId?: string;
@@ -187,6 +193,12 @@ const toFiniteNumber = (value: unknown, fallback = 0) => {
 };
 
 const toFixed4 = (value: number) => Number((value || 0).toFixed(4));
+
+// Mirrors InteractionStatus / InteractionAbandonReason in interaction-log.schema
+// (not imported: loading that Mongoose schema here breaks unit tests).
+const INTERACTION_ARRIVED = 'ARRIVED';
+const INTERACTION_ABANDONED = 'ABANDONED';
+const ABANDON_CUSTOMER_CHANGED = 'CUSTOMER_CHANGED';
 
 const calculateOfflineSaleItem = (value: unknown) => {
   const item = { ...((value ?? {}) as Record<string, unknown>) };
@@ -819,6 +831,11 @@ export class SyncService {
         };
       case 'salesmen':
         return { employeeId: ownerId };
+      case 'topups':
+        return {
+          employeeId: ownerId,
+          ...this.lastThreeMonthsFilter('createdAt'),
+        };
       case 'stock':
         return scope.vanId ? { vanId: scope.vanId } : { _id: { $in: [] } };
       case 'orders':
@@ -1135,6 +1152,11 @@ export class SyncService {
       ...(entity === 'routeSessions'
         ? [{ routeSessionId: businessId, userId: ownerId }]
         : []),
+
+      // A retried arrival keeps its device-generated interactionId.
+      ...(entity === 'interactions'
+        ? [{ interactionId: businessId, employeeId: ownerId }]
+        : []),
     ];
 
     /**
@@ -1163,6 +1185,99 @@ export class SyncService {
     }
 
     return collection.findOne({ $or: orFilters });
+  }
+
+  /**
+   * Side effects ShopVisitService.create performs online, applied when an
+   * offline visit is uploaded: the customer's last visit date and, for the
+   * first visit to this shop in the route session, the route counters.
+   */
+  private async applyOfflineVisitCreated(
+    payload: Record<string, unknown>,
+    insertedId: Types.ObjectId,
+  ) {
+    const outletId = String(payload.outletId ?? '');
+    if (!outletId) return;
+
+    await this.connection
+      .collection('customer_master')
+      .updateOne(
+        { customerId: outletId },
+        { $set: { lastVisitedAt: new Date(), updatedAt: new Date() } },
+      );
+
+    const routeSessionId = String(payload.routeSessionId ?? '');
+    if (!routeSessionId) return;
+    const earlierVisit = await this.connection
+      .collection(COLLECTIONS.visits)
+      .findOne(
+        {
+          _id: { $ne: insertedId },
+          outletId,
+          routeSessionId,
+          vanId: payload.vanId,
+          workSessionId: payload.workSessionId,
+        },
+        { projection: { _id: 1 } },
+      );
+    if (earlierVisit) return;
+    await this.connection.collection('route_sessions').updateOne(
+      { routeSessionId },
+      {
+        $inc: { visitedShops: 1, remainingShops: -1 },
+        $set: { updatedAt: new Date() },
+      },
+    );
+  }
+
+  /**
+   * Offline mirror of the online arrive rule (ShopVisitService): a salesman
+   * has at most one ARRIVED interaction.
+   * - Open arrival for the same customer: it is the same visit, so return it
+   *   and let the caller merge instead of inserting.
+   * - Open arrival for another customer: the later arrival wins; the earlier
+   *   one is closed as ABANDONED / CUSTOMER_CHANGED.
+   */
+  private async reconcileOfflineArrival(
+    collection: ReturnType<Connection['collection']>,
+    payload: Record<string, unknown>,
+    ownerId: string,
+  ) {
+    if (payload.status !== INTERACTION_ARRIVED) return null;
+
+    const open = await collection.findOne({
+      employeeId: ownerId,
+      status: INTERACTION_ARRIVED,
+    });
+    if (!open) return null;
+    if (String(open.customerId) === String(payload.customerId)) return open;
+
+    const now = new Date();
+    const openAt = new Date(open.arrivalTime ?? open.createdAt).getTime();
+    const incomingAt = new Date(
+      String(payload.arrivalTime ?? now.toISOString()),
+    ).getTime();
+
+    if (Number.isFinite(incomingAt) && incomingAt < openAt) {
+      // The offline arrival happened before the open one: store it closed.
+      payload.status = INTERACTION_ABANDONED;
+      payload.abandonedAt ??= now;
+      payload.abandonReason ??= ABANDON_CUSTOMER_CHANGED;
+      return null;
+    }
+
+    await collection.updateOne(
+      { _id: open._id, status: INTERACTION_ARRIVED },
+      {
+        $set: {
+          status: INTERACTION_ABANDONED,
+          abandonedAt: now,
+          abandonReason: ABANDON_CUSTOMER_CHANGED,
+          updatedAt: now,
+        },
+      },
+    );
+    return null;
   }
 
   private buildMergedOrderItemPayload(
@@ -1289,6 +1404,11 @@ export class SyncService {
         ) {
           payload.employeeId = ownerId;
         }
+        if (operation.entity === 'interactions') {
+          // The one-ARRIVED-per-salesman index is keyed on employeeId, so it
+          // must always be the authenticated owner, never a client value.
+          payload.employeeId = ownerId;
+        }
         if (operation.entity === 'orders') {
           // Keep the canonical owner for offline-created orders. The hierarchy
           // snapshot is supplied by the order payload and remains the single
@@ -1328,7 +1448,7 @@ export class SyncService {
         const serverObjectId = Types.ObjectId.isValid(serverId)
           ? new Types.ObjectId(serverId)
           : null;
-        const existing = await this.findExistingSyncRecord({
+        let existing = await this.findExistingSyncRecord({
           collection,
           operation,
           payload,
@@ -1336,6 +1456,17 @@ export class SyncService {
           ownerId,
           serverObjectId,
         });
+        if (
+          !existing &&
+          operation.operation === 'CREATE' &&
+          operation.entity === 'interactions'
+        ) {
+          existing = await this.reconcileOfflineArrival(
+            collection,
+            payload,
+            ownerId,
+          );
+        }
         auditObjectId = await this.createOfflineSyncAudit({
           operation,
           ownerId,
@@ -1447,6 +1578,8 @@ export class SyncService {
           });
           if (operation.entity === 'inventoryTransactions')
             await this.applyOfflineInventoryTransaction(payload);
+          if (operation.entity === 'visits')
+            await this.applyOfflineVisitCreated(payload, inserted.insertedId);
           await persistOfflineLocations();
 
           if (isCustomerOperation) {
@@ -1674,6 +1807,59 @@ export class SyncService {
          * If MongoDB still throws duplicate key for sale_items, merge into the
          * existing sale item and mark the queue item as successfully synced.
          */
+        /**
+         * A concurrent upload (overlapping sync runs) won the
+         * one-ARRIVED-per-salesman index. If the winner is this same arrival,
+         * acknowledge it so the device stops retrying.
+         */
+        if (
+          operation.entity === 'interactions' &&
+          operation.operation === 'CREATE' &&
+          mongoError?.code === 11000
+        ) {
+          try {
+            const collection = this.connection.collection(
+              COLLECTIONS.interactions,
+            );
+            const payload = cleanPayload(operation.payload);
+            const winner = await collection.findOne({
+              employeeId: ownerId,
+              $or: [
+                { interactionId: payload.interactionId ?? operation.localId },
+                { uuid: operation.localId },
+                {
+                  status: INTERACTION_ARRIVED,
+                  customerId: payload.customerId,
+                },
+              ],
+            });
+
+            if (winner) {
+              const version = Number(winner.version ?? 1);
+              const result = {
+                queueId: operation.queueId,
+                localId: operation.localId,
+                success: true,
+                serverId: String(winner._id),
+                version,
+                duplicateResolved: true,
+              };
+
+              await this.markOfflineSyncAuditSuccess(auditObjectId, {
+                serverId: String(winner._id),
+                version,
+                after: winner,
+                result,
+              });
+
+              results.push(result);
+              continue;
+            }
+          } catch {
+            // Fall through to normal failure handling; the device retries.
+          }
+        }
+
         if (operation.entity === 'orderItems' && mongoError?.code === 11000) {
           try {
             const collectionName =
@@ -2033,6 +2219,63 @@ export class SyncService {
     );
   }
 
+  /**
+   * Top-ups with their (non-deleted) items embedded, matching
+   * GET /van-inventory-topup/:id. Items are edited and approved separately
+   * from the top-up, so a top-up counts as changed when it or any of its
+   * items (deleted ones included) changed since the last sync.
+   */
+  private downloadTopups(
+    collection: ReturnType<Connection['collection']>,
+    ownership: Record<string, unknown>,
+    options: { since: Date | null; offset: number; limit: number },
+  ) {
+    return collection
+      .aggregate([
+        { $match: ownership },
+        {
+          $lookup: {
+            from: 'van_inventory_topup_items',
+            localField: 'vanInventoryTopupId',
+            foreignField: 'vanInventoryTopupId',
+            as: 'items',
+          },
+        },
+        { $set: { itemsUpdatedAt: { $max: '$items.updatedAt' } } },
+        ...(options.since
+          ? [
+              {
+                $match: {
+                  $or: [
+                    { updatedAt: { $gt: options.since } },
+                    { itemsUpdatedAt: { $gt: options.since } },
+                  ],
+                },
+              },
+            ]
+          : []),
+        {
+          $set: {
+            items: {
+              $filter: {
+                input: '$items',
+                cond: { $ne: ['$$this.isDeleted', true] },
+              },
+            },
+            // Report the newest change so the record is stored as updated.
+            updatedAt: {
+              $max: ['$updatedAt', { $ifNull: ['$itemsUpdatedAt', null] }],
+            },
+          },
+        },
+        { $unset: 'itemsUpdatedAt' },
+        { $sort: { updatedAt: 1, _id: 1 } },
+        { $skip: options.offset },
+        { $limit: options.limit },
+      ])
+      .toArray();
+  }
+
   async download(
     ownerId: string,
     lastSync?: string,
@@ -2121,12 +2364,18 @@ export class SyncService {
                 },
               ])
               .toArray()
-          : await collection
-              .find({ ...ownership, ...changed })
-              .sort({ updatedAt: 1, _id: 1 })
-              .skip(offset)
-              .limit(pageSize + 1)
-              .toArray();
+          : entity === 'topups'
+            ? await this.downloadTopups(collection, ownership, {
+                since: lastSync ? since : null,
+                offset,
+                limit: pageSize + 1,
+              })
+            : await collection
+                .find({ ...ownership, ...changed })
+                .sort({ updatedAt: 1, _id: 1 })
+                .skip(offset)
+                .limit(pageSize + 1)
+                .toArray();
       const hasMoreInEntity = documents.length > pageSize;
       const records = documents.slice(0, pageSize).map((document) => {
         const {

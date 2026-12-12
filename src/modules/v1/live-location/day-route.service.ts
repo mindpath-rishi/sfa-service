@@ -48,6 +48,8 @@ export type TimelineEvent = {
   /** Stops: nearest shop or address, when known */
   placeName?: string;
   distanceKm?: number;
+  /** Travel: leg still running (day active, next visit/stop not started) */
+  inProgress?: boolean;
   // visits
   visitId?: string;
   outletId?: string;
@@ -302,11 +304,12 @@ export class DayRouteService {
           customerNames.get(String(visit.outletId)) ||
           visit.outletName ||
           'Unknown shop',
-        subtitle: order
-          ? `Order ${order.count > 1 ? `×${order.count}` : ''}`.trim()
-          : nonSale
-            ? `No sale${nonSale.remark ? ` · ${nonSale.remark}` : ''}`
-            : 'Visited',
+        subtitle:
+          (order
+            ? `Order ${order.count > 1 ? `×${order.count}` : ''}`.trim()
+            : nonSale
+              ? `No sale${nonSale.remark ? ` · ${nonSale.remark}` : ''}`
+              : 'Visited') + (visit.autoClosed ? ' · Closed at day end' : ''),
         start: start.toISOString(),
         end: end?.toISOString(),
         durationMinutes: end ? round(minutesBetween(start, end), 1) : undefined,
@@ -394,12 +397,12 @@ export class DayRouteService {
     // Travel legs between consecutive anchors, measured along the trail.
     const settings = this.trackingSettings.current;
     const timeline: TimelineEvent[] = [];
-    anchors.forEach((event, index) => {
-      timeline.push(event);
-      const next = anchors[index + 1];
-      if (!next) return;
-      const legStart = new Date(event.end ?? event.start);
-      const legEnd = new Date(next.start);
+    const pushTravel = (
+      id: string,
+      legStart: Date,
+      legEnd: Date,
+      inProgress: boolean,
+    ) => {
       if (legEnd <= legStart) return;
       const legPoints = points.filter(
         (p) => p.capturedAt >= legStart && p.capturedAt <= legEnd,
@@ -414,9 +417,12 @@ export class DayRouteService {
       )
         return;
       timeline.push({
-        id: `travel-${index}`,
+        id,
         type: 'TRAVEL',
-        title: `Travelled ${round(km, 1)} km`,
+        title: inProgress
+          ? `Travelling now · ${round(km, 1)} km`
+          : `Travelled ${round(km, 1)} km`,
+        ...(inProgress ? { inProgress: true } : {}),
         start: legStart.toISOString(),
         end: legEnd.toISOString(),
         // Time actually moving in this leg (not waiting / parked / GPS gaps)
@@ -429,7 +435,38 @@ export class DayRouteService {
         ),
         distanceKm: round(km, 2),
       });
+    };
+    anchors.forEach((event, index) => {
+      timeline.push(event);
+      const next = anchors[index + 1];
+      if (!next) return;
+      pushTravel(
+        `travel-${index}`,
+        new Date(event.end ?? event.start),
+        new Date(next.start),
+        false,
+      );
     });
+
+    // Leg still being driven: there is no next visit/stop yet, so show the
+    // trail from the last event up to the latest GPS fix.
+    const lastAnchor = anchors.at(-1);
+    const lastPoint = points.at(-1);
+    const insideOpenVisit = lastAnchor?.type === 'VISIT' && !lastAnchor.end;
+    if (
+      active &&
+      lastAnchor &&
+      lastPoint &&
+      lastAnchor.type !== 'DAY_END' &&
+      !insideOpenVisit
+    ) {
+      pushTravel(
+        'travel-current',
+        new Date(lastAnchor.end ?? lastAnchor.start),
+        lastPoint.capturedAt,
+        true,
+      );
+    }
 
     /* ---------------- stats ---------------- */
     const firstStart = sessions[0] ? new Date(sessions[0].dayStartTime) : null;

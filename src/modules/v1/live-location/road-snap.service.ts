@@ -45,7 +45,7 @@ const MIN_MATCH_CONFIDENCE = 0.5;
 const MAX_DETOUR_RATIO = 1.4;
 const DETOUR_SLACK_METERS = 150;
 /** Bump when matching rules change: older cached paths are re-snapped. */
-const SNAP_VERSION = 2;
+const SNAP_VERSION = 3;
 const SNAP_REFRESH_MS = 2 * 60 * 1000;
 /**
  * Stay = the user remained within this radius for at least STAY_MIN_MS.
@@ -120,6 +120,54 @@ export const pathLengthMeters = (path: LatLng[]) => {
 export const isDetour = (matched: LatLng[], trace: LatLng[]) =>
   pathLengthMeters(matched) >
   pathLengthMeters(trace) * MAX_DETOUR_RATIO + DETOUR_SLACK_METERS;
+
+/** Spur: the matched line leaves a spot and comes back to within this. */
+const SPUR_RETURN_METERS = 20;
+/** Only out-and-back stretches longer than this count as a spur. */
+const SPUR_MIN_LENGTH_METERS = 60;
+/** The spur is real if a GPS fix came this close to its far end. */
+const SPUR_VISITED_METERS = 35;
+/** How far ahead (geometry points) to look for the line's return. */
+const SPUR_LOOKAHEAD_POINTS = 300;
+
+/**
+ * Removes out-and-back spurs the van never drove: when a GPS fix lands a few
+ * metres behind the previous one, map matching draws a U-turn (on to the next
+ * turning point and back). A spur is kept only if the GPS trace actually
+ * reached its far end.
+ */
+export const removeSpurs = (matched: LatLng[], trace: LatLng[]): LatLng[] => {
+  const result: LatLng[] = [];
+  let i = 0;
+  while (i < matched.length) {
+    result.push(matched[i]);
+    let skipTo = -1;
+    const limit = Math.min(matched.length - 1, i + SPUR_LOOKAHEAD_POINTS);
+    // Farthest return to (near) this point, so nested spurs go in one step
+    for (let j = limit; j > i + 1; j -= 1) {
+      if (distanceMeters(matched[i], matched[j]) > SPUR_RETURN_METERS) continue;
+      const loop = matched.slice(i, j + 1);
+      if (pathLengthMeters(loop) < SPUR_MIN_LENGTH_METERS) break;
+      // Far end of the excursion
+      let far = matched[i];
+      let farDistance = 0;
+      for (const point of loop) {
+        const d = distanceMeters(matched[i], point);
+        if (d > farDistance) {
+          farDistance = d;
+          far = point;
+        }
+      }
+      const visited = trace.some(
+        (fix) => distanceMeters(fix, far) <= SPUR_VISITED_METERS,
+      );
+      if (!visited) skipTo = j;
+      break;
+    }
+    i = skipTo > 0 ? skipTo + 1 : i + 1;
+  }
+  return result;
+};
 
 @Injectable()
 export class RoadSnapService {
@@ -398,10 +446,13 @@ export class RoadSnapService {
         )
       )
         return { path: chunk, matched: false };
-      const matched = matchings.flatMap((matching) =>
-        (matching.geometry?.coordinates ?? []).map(
-          ([lng, lat]) => [lat, lng] as LatLng,
+      const matched = removeSpurs(
+        matchings.flatMap((matching) =>
+          (matching.geometry?.coordinates ?? []).map(
+            ([lng, lat]) => [lat, lng] as LatLng,
+          ),
         ),
+        chunk,
       );
       if (isDetour(matched, chunk)) return { path: chunk, matched: false };
       return matched.length > 1

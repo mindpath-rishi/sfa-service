@@ -27,6 +27,11 @@ import { RouteSessionService } from '../route-session/route-session.service';
 import { CreateActivityDto } from '../activity/dto/create-activity.dto';
 import { ActivityStatus } from 'src/shared/enums/activity.enums';
 import { RouteSessionStatus } from 'src/shared/enums/route-session.enums';
+import { ShopVisitStatus } from 'src/shared/enums/shop-visit.enums';
+import {
+  InteractionAbandonReason,
+  InteractionStatus,
+} from 'src/core/database/mongo/schema/interaction-log.schema';
 import { VanDailyStockService } from '../van-daily-stock/van-daily-stock.service';
 import { StockCountService } from '../stock-count/stock-count.service';
 import { StockCountStatus } from 'src/shared/enums/stock-count.enums';
@@ -687,6 +692,115 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
   }
 
   /**
+   * A day started before today and ended now (the salesman was asked to end
+   * it on opening the app) ends at the last thing done that day, not this
+   * morning: last visit, order, activity or GPS fix, capped at that day's end.
+   * Null for a day started today.
+   */
+  private async previousDayEndTime(workSession: any): Promise<Date | null> {
+    const startedAt = new Date(
+      workSession.dayStartTime ?? workSession.createdAt,
+    );
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    if (!(startedAt < todayStart)) return null;
+
+    const { workSessionId } = workSession;
+    const db = this.vanModel.db;
+    const latest = (
+      collection: string,
+      filter: Record<string, unknown>,
+      field: string,
+    ) =>
+      db
+        .collection(collection)
+        .find(filter, { projection: { _id: 0, [field]: 1 } })
+        .sort({ [field]: -1 })
+        .limit(1)
+        .next()
+        .then((doc) => (doc?.[field] ? new Date(doc[field]) : null))
+        .catch(() => null);
+
+    const visits = await db
+      .collection('shop_visits')
+      .find({ workSessionId }, { projection: { _id: 0, visitId: 1 } })
+      .toArray();
+    const candidates = await Promise.all([
+      latest('shop_visits', { workSessionId }, 'checkOutTime'),
+      latest('shop_visits', { workSessionId }, 'checkInTime'),
+      latest('activities', { workSessionId }, 'startTime'),
+      latest('live_location_points', { 'm.workSessionId': workSessionId }, 't'),
+      visits.length
+        ? latest(
+            'sales',
+            { visitId: { $in: visits.map((visit) => visit.visitId) } },
+            'createdAt',
+          )
+        : Promise.resolve(null),
+    ]);
+
+    const endOfThatDay = new Date(startedAt);
+    endOfThatDay.setHours(23, 59, 59, 999);
+    const last = candidates
+      .filter((date): date is Date => !!date && !Number.isNaN(date.getTime()))
+      .filter((date) => date >= startedAt && date <= endOfThatDay)
+      .reduce((max, date) => (date > max ? date : max), startedAt);
+    return last;
+  }
+
+  /** True when any visit of the day was uploaded by offline sync. */
+  private async hasOfflineVisits(workSessionId: string, session: any) {
+    const visit = await this.vanModel.db.collection('shop_visits').findOne(
+      {
+        workSessionId,
+        $or: [{ createdOffline: true }, { lastSyncSource: 'OFFLINE' }],
+      },
+      { session, projection: { _id: 1 } },
+    );
+    return Boolean(visit);
+  }
+
+  /**
+   * A visit or shop arrival left open must not outlive the day: visits are
+   * checked out at the day end time (flagged autoClosed) and arrivals are
+   * abandoned, so the timeline and the day's visit counts agree.
+   */
+  private async closeOpenVisits(
+    workSessionId: string,
+    employeeId: string,
+    endedAt: Date,
+    session: any,
+  ) {
+    const db = this.vanModel.db;
+    await db.collection('shop_visits').updateMany(
+      { workSessionId, status: ShopVisitStatus.ACTIVE },
+      {
+        $set: {
+          status: ShopVisitStatus.COMPLETED,
+          checkOutTime: endedAt,
+          autoClosed: true,
+          autoCloseReason: 'Visit not ended by user; closed at day end',
+          updatedAt: endedAt,
+        },
+      },
+      { session },
+    );
+    if (!employeeId) return;
+    await db.collection('interaction_logs').updateMany(
+      { employeeId, status: InteractionStatus.ARRIVED },
+      {
+        $set: {
+          status: InteractionStatus.ABANDONED,
+          abandonedAt: endedAt,
+          abandonReason: InteractionAbandonReason.DAY_ENDED,
+          updatedAt: endedAt,
+        },
+      },
+      { session },
+    );
+  }
+
+  /**
    * Ends a day: closes the session, its activity and route, prepares the
    * stock count, and either raises an unload request or carries the stock
    * forward. Returns the unload request when one was created.
@@ -704,7 +818,8 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     /* ======================================================
      * 2. COMPLETE WORK SESSION
      * ====================================================== */
-    const endedAt = auto?.at ?? new Date();
+    const endedAt =
+      auto?.at ?? (await this.previousDayEndTime(workSession)) ?? new Date();
     workSession.dayEndTime = endedAt;
     const dayEndLocation = this.normalizeLocation(payload.dayEndLocation);
     workSession.dayEndLocation = dayEndLocation;
@@ -730,6 +845,21 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
       { endTime: endedAt, status: RouteSessionStatus.COMPLETED },
       { session },
     );
+
+    // The salesman's own day end always closes open visits. The nightly
+    // auto-close does not when the day used offline mode: the phone may still
+    // hold unsynced visits/sales, and closing here would record a wrong
+    // check-out. Those visits are closed by the phone's own day end and sync.
+    // Raw values: these sync fields are not in the Mongoose schema.
+    const raw = workSession.toObject?.() ?? workSession;
+    const usedOfflineMode =
+      raw.createdOffline === true ||
+      raw.syncSource === 'OFFLINE' ||
+      raw.lastSyncSource === 'OFFLINE' ||
+      (await this.hasOfflineVisits(workSessionId, session));
+    if (!auto || !usedOfflineMode) {
+      await this.closeOpenVisits(workSessionId, employeeId, endedAt, session);
+    }
 
     /* ======================================================
      * 4. GET DAY END SUMMARY
@@ -1033,40 +1163,51 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     todayEnd.setHours(23, 59, 59, 999);
 
     const pipeline: any[] = [
-      /* ===== 1. MATCH ALL TODAY SESSIONS ===== */
+      /* ===== 1. MATCH ALL TODAY SESSIONS (+ a day still open from before) ===== */
       {
         $match: {
           userId: ctx?.userId,
-          $expr: {
-            $and: [
-              {
-                $gte: [
+          $or: [
+            // Not ended on an earlier day: shown as the current day so the
+            // salesman ends it (Van Settlement) before starting a new one.
+            {
+              status: {
+                $in: [WorkSessionStatus.ACTIVE, WorkSessionStatus.PAUSED],
+              },
+            },
+            {
+              $expr: {
+                $and: [
                   {
-                    $convert: {
-                      input: '$dayStartTime',
-                      to: 'date',
-                      onError: '$createdAt',
-                      onNull: '$createdAt',
-                    },
+                    $gte: [
+                      {
+                        $convert: {
+                          input: '$dayStartTime',
+                          to: 'date',
+                          onError: '$createdAt',
+                          onNull: '$createdAt',
+                        },
+                      },
+                      todayStart,
+                    ],
                   },
-                  todayStart,
+                  {
+                    $lte: [
+                      {
+                        $convert: {
+                          input: '$dayStartTime',
+                          to: 'date',
+                          onError: '$createdAt',
+                          onNull: '$createdAt',
+                        },
+                      },
+                      todayEnd,
+                    ],
+                  },
                 ],
               },
-              {
-                $lte: [
-                  {
-                    $convert: {
-                      input: '$dayStartTime',
-                      to: 'date',
-                      onError: '$createdAt',
-                      onNull: '$createdAt',
-                    },
-                  },
-                  todayEnd,
-                ],
-              },
-            ],
-          },
+            },
+          ],
         },
       },
 
@@ -1287,7 +1428,10 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
           _id: 0,
           type: 'WORK_SESSION',
           pendingRouteChangeRequest: {
-            $ifNull: [{ $arrayElemAt: ['$pendingRouteChangeRequest', 0] }, null],
+            $ifNull: [
+              { $arrayElemAt: ['$pendingRouteChangeRequest', 0] },
+              null,
+            ],
           },
           workSessionId: 1,
           userId: 1,
@@ -1297,6 +1441,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
           todayActivities: '$todayAllActivities',
           selectedRoute: 1,
           createdAt: 1,
+          dayStartTime: 1,
           vanId: 1,
           vanName: 1,
           vanChangeRequestId: '$vanChangeRequest.vanChangeRequestId',
@@ -1324,6 +1469,11 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
         ? routeSelectionHandled
         : false;
       doc.vanChangeRequiresAction = vanChangeApproved && !routeSelectionHandled;
+      // A day started before today and never ended: the app must make the
+      // salesman end it before anything else.
+      doc.isPreviousDay =
+        doc.status !== WorkSessionStatus.COMPLETED &&
+        new Date(doc.dayStartTime ?? doc.createdAt) < todayStart;
     }
 
     /* ======================================================

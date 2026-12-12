@@ -24,8 +24,8 @@ export class SyncIssuesQueryDto {
   /** OPEN = nobody decided yet; WAITING = decided, device has not retried. */
   @ApiPropertyOptional({ enum: ['OPEN', 'WAITING', 'ALL'], default: 'ALL' })
   @IsOptional()
-  @IsIn(['OPEN', 'WAITING', 'ALL'])
-  state?: 'OPEN' | 'WAITING' | 'ALL';
+  @IsIn(['OPEN', 'WAITING', 'RESOLVED', 'ALL'])
+  state?: 'OPEN' | 'WAITING' | 'RESOLVED' | 'ALL';
 
   @ApiPropertyOptional({ description: 'Salesman employee id' })
   @IsOptional()

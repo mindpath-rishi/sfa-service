@@ -98,6 +98,13 @@ export class ShopVisit {
   @Prop({ type: Date })
   checkOutTime!: Date;
 
+  /** Checked out automatically because the day ended with the visit open. */
+  @Prop({ default: false })
+  autoClosed?: boolean;
+
+  @Prop()
+  autoCloseReason?: string;
+
   @Prop({ type: Object })
   checkInLocation?: LocationPoint;
 

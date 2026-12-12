@@ -81,3 +81,17 @@ describe('removeFluctuations', () => {
     expect(out[out.length - 1].t).toBe(300_000);
   });
 });
+
+describe('stale out-and-back fix', () => {
+  it('drops one far fix between two identical positions, even minutes apart', () => {
+    const shop = { lat: 22.77134, lng: 75.89814, acc: 10 };
+    const fixes = [
+      { ...shop, t: 1797002521846 },
+      { lat: 22.76542, lng: 75.89691, acc: 10, t: 1797004102362 }, // 660 m away
+      { ...shop, t: 1797004365978 }, // 4.4 min later, same spot
+    ];
+    expect(removeFluctuations(fixes).map((fix) => fix.lat)).toEqual([
+      22.77134, 22.77134,
+    ]);
+  });
+});

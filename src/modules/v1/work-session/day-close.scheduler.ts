@@ -13,7 +13,10 @@ import { nextRunAt, parseCloseTime } from './day-close.time';
  * Every night at DAY_AUTO_CLOSE_TIME (default 23:45, business time zone)
  * ends every day the user did not end: marked autoClosed, stock carried
  * forward. A Redis lock makes it run once across API instances.
- * Set DAY_AUTO_CLOSE=false to switch it off.
+ *
+ * Off by default: a day left open is ended by the salesman, who is asked to
+ * do so on next opening the app (the phone holds any offline data, which a
+ * server-side close would miss). Set DAY_AUTO_CLOSE=true to switch it on.
  */
 @Injectable()
 export class DayCloseScheduler
@@ -29,7 +32,7 @@ export class DayCloseScheduler
 
   onApplicationBootstrap() {
     if (
-      process.env.DAY_AUTO_CLOSE === 'false' ||
+      process.env.DAY_AUTO_CLOSE !== 'true' ||
       process.env.NODE_ENV === 'test'
     ) {
       this.logger.log('Day auto-close is off');

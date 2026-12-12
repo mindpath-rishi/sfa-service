@@ -58,11 +58,15 @@ export class SyncIssuesService implements OnModuleInit {
     if (query.ownerId) match.ownerId = query.ownerId;
     if (query.entity) match.entity = query.entity;
 
-    const issueMatch: Record<string, unknown> = { lastStatus: 'FAILED' };
-    if (type === 'CONFLICT') issueMatch.lastError = CONFLICT_ERROR;
-    if (type === 'ERROR') issueMatch.lastError = { $ne: CONFLICT_ERROR };
+    // Resolved = failed at least once, then synced: kept so it can be checked.
+    const resolvedOnly = state === 'RESOLVED';
+    const issueMatch: Record<string, unknown> = resolvedOnly
+      ? { lastStatus: 'SUCCESS', lastFailure: { $ne: null } }
+      : { lastStatus: 'FAILED' };
+    if (type === 'CONFLICT') issueMatch.failureError = CONFLICT_ERROR;
+    if (type === 'ERROR') issueMatch.failureError = { $ne: CONFLICT_ERROR };
     if (query.search?.trim()) {
-      issueMatch.lastError = {
+      issueMatch.failureError = {
         ...(type === 'ERROR' ? { $ne: CONFLICT_ERROR } : {}),
         $regex: escapeRegex(query.search.trim()),
         $options: 'i',
@@ -90,15 +94,25 @@ export class SyncIssuesService implements OnModuleInit {
             },
             latestAuditId: { $first: '$auditId' },
             lastStatus: { $first: '$status' },
-            lastError: { $first: '$error' },
             entity: { $first: '$entity' },
             operation: { $first: '$operation' },
             businessId: { $first: '$businessId' },
             lastAttemptAt: { $first: '$createdAt' },
             firstAttemptAt: { $last: '$createdAt' },
             attempts: { $sum: 1 },
+            // Latest failed attempt ($max compares `at` first).
+            lastFailure: {
+              $max: {
+                $cond: [
+                  { $eq: ['$status', 'FAILED'] },
+                  { at: '$createdAt', error: '$error' },
+                  null,
+                ],
+              },
+            },
           },
         },
+        { $set: { failureError: '$lastFailure.error' } },
         { $match: issueMatch },
         {
           $lookup: {
@@ -116,7 +130,8 @@ export class SyncIssuesService implements OnModuleInit {
                       { $eq: ['$ownerId', '$$ownerId'] },
                       { $eq: ['$queueId', '$$queueId'] },
                       { $eq: ['$localId', '$$localId'] },
-                      { $eq: ['$status', 'WAITING'] },
+                      // Resolved issues show the decision that fixed them.
+                      ...(resolvedOnly ? [] : [{ $eq: ['$status', 'WAITING'] }]),
                     ],
                   },
                 },
@@ -131,6 +146,7 @@ export class SyncIssuesService implements OnModuleInit {
                   status: 1,
                   resolvedBy: 1,
                   createdAt: 1,
+                  note: 1,
                 },
               },
             ],
@@ -165,7 +181,7 @@ export class SyncIssuesService implements OnModuleInit {
             ],
             total: [{ $count: 'count' }],
             byError: [
-              { $group: { _id: '$lastError', count: { $sum: 1 } } },
+              { $group: { _id: '$failureError', count: { $sum: 1 } } },
               { $sort: { count: -1 } },
               { $limit: 10 },
             ],
@@ -187,8 +203,10 @@ export class SyncIssuesService implements OnModuleInit {
         entity: row.entity,
         operation: row.operation,
         businessId: row.businessId,
-        error: row.lastError,
-        isConflict: row.lastError === CONFLICT_ERROR,
+        error: row.failureError,
+        isConflict: row.failureError === CONFLICT_ERROR,
+        resolved: row.lastStatus === 'SUCCESS',
+        resolvedAt: row.lastStatus === 'SUCCESS' ? row.lastAttemptAt : null,
         attempts: row.attempts,
         firstAttemptAt: row.firstAttemptAt,
         lastAttemptAt: row.lastAttemptAt,
@@ -256,6 +274,11 @@ export class SyncIssuesService implements OnModuleInit {
         .catch(() => null),
     ]);
 
+    const resolved = attempts[0]?.status === 'SUCCESS';
+    const lastFailedAttempt = attempts.find(
+      (attempt) => attempt.status === 'FAILED',
+    );
+
     return {
       statusCode: HttpStatus.OK,
       message: 'Offline sync issue fetched',
@@ -268,9 +291,14 @@ export class SyncIssuesService implements OnModuleInit {
         entity: audit.entity,
         operation: audit.operation,
         businessId: audit.businessId,
-        error: audit.error,
-        isConflict: audit.error === CONFLICT_ERROR,
+        // A resolved issue's latest audit is the SUCCESS one: report the
+        // failure that was fixed.
+        error: lastFailedAttempt?.error ?? audit.error,
+        isConflict:
+          (lastFailedAttempt?.error ?? audit.error) === CONFLICT_ERROR,
         status: audit.status,
+        resolved,
+        resolvedAt: resolved ? attempts[0].createdAt : null,
         createdAt: audit.createdAt,
         clientVersion: Number(audit.rawPayload?.version ?? 0) || null,
         clientPayload: audit.cleanedPayload ?? audit.rawPayload ?? null,
@@ -283,6 +311,22 @@ export class SyncIssuesService implements OnModuleInit {
 
   async resolve(auditId: string, dto: ResolveSyncIssueDto) {
     const audit = await this.getAudit(auditId);
+
+    const latest = await this.connection
+      .collection(AUDIT_COLLECTION)
+      .findOne(
+        {
+          ownerId: audit.ownerId,
+          queueId: audit.queueId,
+          localId: audit.localId,
+        },
+        { sort: { createdAt: -1 }, projection: { status: 1 } },
+      );
+    if (latest?.status === 'SUCCESS') {
+      throw new BadRequestException(
+        'This change has already synced; there is nothing to resolve.',
+      );
+    }
 
     if (dto.action === 'APPLY_CLIENT' && audit.error !== CONFLICT_ERROR) {
       // Only a version conflict can be overridden; other errors (validation,

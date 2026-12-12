@@ -80,6 +80,8 @@ export const setFluctuationParams = (next: Partial<FluctuationParams>) => {
 };
 
 const DEFAULT_ACC = 10;
+/** Fixes this close count as the same parked position (no wander). */
+const SAME_SPOT_METERS = 15;
 
 export const fixDistance = (a: Fix, b: Fix) => {
   const rad = Math.PI / 180;
@@ -170,10 +172,20 @@ export function classifyFix(last: Fix, point: Fix): FixVerdict {
  * N is back near L and not near P.
  */
 export function isSpike(last: Fix, suspect: Fix, next: Fix) {
-  if (next.t - suspect.t > FLUCTUATION.SUSPECT_TIMEOUT_MS) return false;
-  const backHome = fixDistance(last, next) <= noiseRadius(last, next);
   const awayFromSuspect =
     fixDistance(suspect, next) > noiseRadius(suspect, next);
+  // Back at the very same spot: one far fix between two identical positions is
+  // a stale/cached location, however long the gap (a real trip there and back
+  // would have produced fixes along the way). Seen as a 660 m out-and-back
+  // line drawn to a place passed half an hour earlier.
+  if (
+    awayFromSuspect &&
+    fixDistance(last, next) <= SAME_SPOT_METERS &&
+    !reportsMoving(suspect)
+  )
+    return true;
+  if (next.t - suspect.t > FLUCTUATION.SUSPECT_TIMEOUT_MS) return false;
+  const backHome = fixDistance(last, next) <= noiseRadius(last, next);
   return backHome && awayFromSuspect;
 }
 

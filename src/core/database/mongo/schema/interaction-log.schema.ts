@@ -13,6 +13,8 @@ export enum InteractionAbandonReason {
   CUSTOMER_CHANGED = 'CUSTOMER_CHANGED',
   /** Salesman left the outlet without starting a visit. */
   USER_CANCELLED = 'USER_CANCELLED',
+  /** The day ended (by the salesman or auto-close) while still arrived. */
+  DAY_ENDED = 'DAY_ENDED',
 }
 
 export type InteractionLogDocument = HydratedDocument<InteractionLog>;
