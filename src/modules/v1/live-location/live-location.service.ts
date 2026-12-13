@@ -70,7 +70,7 @@ export class LiveLocationService {
   }
 
   constructor(
-    mongo: MongoService,
+    private readonly mongo: MongoService,
     private readonly pointsStore: LocationPointsStore,
     private readonly trackingSettings: TrackingSettingsService,
   ) {
@@ -287,6 +287,61 @@ export class LiveLocationService {
     if (this.sessionCheck.size > 5000) this.sessionCheck.clear();
     this.sessionCheck.set(key, result);
     return result;
+  }
+
+  /**
+   * Offline periods reported by the phone (no internet), shown on the route
+   * timeline. Idempotent: the same start is stored once (unique index), a
+   * repeat only extends its end.
+   */
+  async recordOfflinePeriods(
+    periods: {
+      from: string;
+      to: string;
+      workSessionId?: string;
+      reason?: string;
+    }[],
+  ) {
+    const userId = RequestContextStore.getStore()?.userId;
+    if (!userId)
+      throw new BadRequestException('Authenticated user is required');
+    const collection = this.mongo.getDb().collection('user_offline_logs');
+    const now = Date.now();
+    let saved = 0;
+    for (const period of periods) {
+      const from = new Date(period.from);
+      const to = new Date(Math.min(new Date(period.to).getTime(), now));
+      const minutes = (to.getTime() - from.getTime()) / 60_000;
+      // Under a minute is a blip; over a day is a clock or storage error.
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 24 * 60)
+        continue;
+      await collection.updateOne(
+        { userId, offlineFrom: from },
+        {
+          $max: {
+            offlineTo: to,
+            durationMinutes: Math.round(minutes * 10) / 10,
+          },
+          $setOnInsert: {
+            userId,
+            offlineFrom: from,
+            ...(period.workSessionId
+              ? { workSessionId: period.workSessionId }
+              : {}),
+            ...(period.reason ? { reason: period.reason } : {}),
+            createdAt: new Date(),
+          },
+          $set: { updatedAt: new Date() },
+        },
+        { upsert: true },
+      );
+      saved += 1;
+    }
+    return {
+      statusCode: HttpStatus.CREATED,
+      message: 'Offline periods saved',
+      data: { saved },
+    };
   }
 
   async track(payload: TrackLiveLocationDto, authenticatedUserId?: string) {

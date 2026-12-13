@@ -1,6 +1,11 @@
-import { haversineMeters, simplifyTrail, stationarySince } from './path-compact';
+import {
+  haversineMeters,
+  simplifyTrail,
+  stationarySince,
+} from './path-compact';
 
-const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 9, minute)).toISOString();
+const at = (minute: number) =>
+  new Date(Date.UTC(2026, 0, 1, 9, minute)).toISOString();
 
 describe('haversineMeters', () => {
   it('measures ~111 m per 0.001° of latitude', () => {

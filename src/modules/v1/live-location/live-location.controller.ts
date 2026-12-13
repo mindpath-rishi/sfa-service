@@ -24,6 +24,7 @@ import {
 } from './dto/tracking-settings.dto';
 import { SuperAdminGuard } from 'src/core/guards/super-admin.guard';
 import { TrackLiveLocationDto } from './dto/track-live-location.dto';
+import { OfflinePeriodsDto } from './dto/offline-periods.dto';
 import { BackOfficeOnly } from 'src/core/decorators/back-office-only.decorator';
 
 @ApiTags('Live Location Tracking')
@@ -85,6 +86,16 @@ export class LiveLocationController {
   @ApiOperation({ summary: 'Track location for the authenticated active user' })
   track(@Body() dto: TrackLiveLocationDto) {
     return this.service.track(dto);
+  }
+
+  @Post('offline-periods')
+  @Permissions('LIVE_LOCATION_CREATE')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Periods the phone had no internet during the working day',
+  })
+  offlinePeriods(@Body() dto: OfflinePeriodsDto) {
+    return this.service.recordOfflinePeriods(dto.periods);
   }
 
   @BackOfficeOnly()

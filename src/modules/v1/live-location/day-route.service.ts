@@ -37,7 +37,14 @@ type Point = TrackPoint & { accuracy?: number; speed?: number };
 
 export type TimelineEvent = {
   id: string;
-  type: 'DAY_START' | 'VISIT' | 'STOP' | 'DAY_END' | 'TRAVEL';
+  type:
+    | 'DAY_START'
+    | 'VISIT'
+    | 'STOP'
+    | 'DAY_END'
+    | 'TRAVEL'
+    | 'OFFLINE'
+    | 'NOT_TRACKED';
   title: string;
   subtitle?: string;
   start: string;
@@ -105,6 +112,67 @@ export const dayBounds = (date: string) => {
 
 const round = (value: number, digits = 2) => Number(value.toFixed(digits));
 /** A gap longer than this before leaving a stop means tracking was off. */
+type StopSpan = {
+  latitude: number;
+  longitude: number;
+  start: string;
+  end: string;
+  durationMinutes: number;
+};
+
+/**
+ * Removes from each stop the time covered by a shop visit within
+ * VISIT_MATCH_METERS. Parts left before / after a visit are kept when they
+ * still last at least `minMinutes`. An open visit covers until the stop ends.
+ */
+export function trimStopsByVisits(
+  stops: StopSpan[],
+  visits: Pick<TimelineEvent, 'latitude' | 'longitude' | 'start' | 'end'>[],
+  minMinutes: number,
+): StopSpan[] {
+  const result: StopSpan[] = [];
+  for (const stop of stops) {
+    let pieces: [number, number][] = [
+      [new Date(stop.start).getTime(), new Date(stop.end).getTime()],
+    ];
+    for (const visit of visits) {
+      if (visit.latitude == null || visit.longitude == null) continue;
+      if (
+        distanceMeters(
+          [stop.latitude, stop.longitude],
+          [visit.latitude, visit.longitude],
+        ) > VISIT_MATCH_METERS
+      )
+        continue;
+      const from = new Date(visit.start).getTime();
+      const to = visit.end ? new Date(visit.end).getTime() : Infinity;
+      pieces = pieces.flatMap(([start, end]): [number, number][] => {
+        if (to <= start || from >= end) return [[start, end]];
+        const left: [number, number][] = [];
+        if (from > start) left.push([start, from]);
+        if (to < end) left.push([to, end]);
+        return left;
+      });
+    }
+    for (const [start, end] of pieces) {
+      const minutes = (end - start) / 60_000;
+      if (minutes >= minMinutes)
+        result.push({
+          ...stop,
+          start: new Date(start).toISOString(),
+          end: new Date(end).toISOString(),
+          durationMinutes: minutes,
+        });
+    }
+  }
+  return result;
+}
+
+/** Points further apart than this leave the time between them untracked. */
+const TRACKED_MAX_GAP_MS = 10 * 60_000;
+/** Untracked stretches this long are listed on the timeline. */
+const NOT_TRACKED_EVENT_MIN_MS = 15 * 60_000;
+
 const STOP_DEPARTURE_MAX_GAP_MS = 2 * 60 * 60 * 1000;
 
 const minutesBetween = (a: Date, b: Date) =>
@@ -185,7 +253,10 @@ export class DayRouteService {
     const active = sessions.some(
       (session) => String(session.status).toUpperCase() === 'ACTIVE',
     );
-    const until = active ? new Date() : (dayEnd ?? to);
+    // A day left open counts until now, but never past the day being viewed.
+    const until = active
+      ? new Date(Math.min(Date.now(), to.getTime()))
+      : (dayEnd ?? to);
 
     /* ---------------- GPS points ---------------- */
     const pointsWindowEnd = active ? new Date() : to;
@@ -325,20 +396,25 @@ export class DayRouteService {
     });
 
     /* ---------------- stops (not at a visited shop) ---------------- */
-    const stops = this.detectStops(points).filter(
-      (stop) =>
-        !visitEvents.some((visit) => {
-          if (visit.latitude == null || visit.longitude == null) return false;
-          const near =
-            distanceMeters(
-              [stop.latitude, stop.longitude],
-              [visit.latitude, visit.longitude],
-            ) <= VISIT_MATCH_METERS;
-          const overlaps =
-            new Date(stop.start) <= new Date(visit.end ?? visit.start) &&
-            new Date(stop.end) >= new Date(visit.start);
-          return near && overlaps;
-        }),
+    // The time spent inside a shop visit at the same place is shown as the
+    // visit (with its order). Only that time is cut out of the stop: waiting
+    // before or after the visit stays on the timeline as a stop.
+    // Per work session: nothing is tracked between a day end and a restart,
+    // so a stop never runs across it.
+    const sessionStops = await Promise.all(
+      sessions.map(async (session) => {
+        const sessionPoints = pointsOfSession(session);
+        const running = String(session.status).toUpperCase() === 'ACTIVE';
+        return this.detectStops(
+          sessionPoints,
+          await this.openStopUntil(employeeId, sessionPoints, session, running),
+        );
+      }),
+    );
+    const stops = trimStopsByVisits(
+      sessionStops.flat(),
+      visitEvents,
+      this.trackingSettings.current.stopMinMinutes,
     );
     const stopNames = await this.placeNames.namesFor(stops);
     const stopEvents: TimelineEvent[] = stops.map((stop, index) => ({
@@ -468,6 +544,59 @@ export class DayRouteService {
       );
     }
 
+    /* ---------------- offline (no internet) ---------------- */
+    // Reported by the phone; shown alongside, they do not split travel legs
+    // (points captured offline are uploaded later and still form the trail).
+    const offlineLogs = await db
+      .collection('user_offline_logs')
+      .find({
+        userId: employeeId,
+        offlineFrom: { $lt: until },
+        offlineTo: { $gt: from },
+      })
+      .sort({ offlineFrom: 1 })
+      .toArray()
+      .catch(() => []);
+    let offlineMinutes = 0;
+    offlineLogs.forEach((log, index) => {
+      const start = new Date(
+        Math.max(new Date(log.offlineFrom).getTime(), from.getTime()),
+      );
+      const end = new Date(
+        Math.min(new Date(log.offlineTo).getTime(), until.getTime()),
+      );
+      const minutes = minutesBetween(start, end);
+      if (minutes < 1) return;
+      offlineMinutes += minutes;
+      const offlineMode = log.reason === 'OFFLINE_MODE';
+      timeline.push({
+        id: `offline-${index}`,
+        type: 'OFFLINE',
+        title: offlineMode ? 'Offline Mode' : 'Offline · no internet',
+        subtitle: `${Math.round(minutes)} min used offline`,
+        start: start.toISOString(),
+        end: end.toISOString(),
+        durationMinutes: round(minutes, 1),
+      });
+    });
+    /* ---------------- location tracked / not tracked ---------------- */
+    const tracking = this.trackingCoverage(sessions, points, stopEvents, to);
+    tracking.gaps.forEach((gap, index) =>
+      timeline.push({
+        id: `not-tracked-${index}`,
+        type: 'NOT_TRACKED',
+        title: 'Location not tracked',
+        subtitle: `${Math.round(gap.minutes)} min without location`,
+        start: gap.start.toISOString(),
+        end: gap.end.toISOString(),
+        durationMinutes: round(gap.minutes, 1),
+      }),
+    );
+    if (offlineLogs.length || tracking.gaps.length)
+      timeline.sort(
+        (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime(),
+      );
+
     /* ---------------- stats ---------------- */
     const firstStart = sessions[0] ? new Date(sessions[0].dayStartTime) : null;
     const workingMinutes = firstStart
@@ -558,6 +687,9 @@ export class DayRouteService {
           travelMinutes: Math.round(travelMinutes),
           visitMinutes: Math.round(visitMinutes),
           idleMinutes: Math.round(idleMinutes),
+          offlineMinutes: Math.round(offlineMinutes),
+          trackedMinutes: Math.round(tracking.trackedMinutes),
+          notTrackedMinutes: Math.round(tracking.notTrackedMinutes),
           visits: visitEvents.length,
           productiveVisits: visitEvents.filter((v) => v.outcome === 'ORDER')
             .length,
@@ -695,7 +827,142 @@ export class DayRouteService {
    * A short excursion outside the radius that comes back (GPS spike) does not
    * end the stop, and stops at the same place split by a short gap are merged.
    */
-  private detectStops(points: Point[]) {
+  /**
+   * Standing still stores no route points (only unstored "still here" pings),
+   * so the last stop of the day has no departure point and would last 0 min
+   * and vanish. It lasts until the phone was last heard from (running day),
+   * or until the day end when the day was ended there (ended day).
+   */
+  /**
+   * Standing still stores no route points (only unstored "still here" pings),
+   * so the last stop of a session has no departure point and would last 0 min
+   * and vanish. It lasts until the phone was last heard from (running day),
+   * or until the day end when the day was ended there (ended session).
+   */
+  private async openStopUntil(
+    employeeId: string,
+    points: Point[],
+    session: Record<string, any>,
+    running: boolean,
+  ): Promise<Date | null> {
+    const lastPoint = points.at(-1);
+    if (!lastPoint) return null;
+    const lastAt = lastPoint.capturedAt.getTime();
+    if (running) {
+      const device = await this.mongo
+        .getDb()
+        .collection('user_device_status')
+        .findOne(
+          { userId: employeeId },
+          { projection: { _id: 0, lastLocationAt: 1 } },
+        )
+        .catch(() => null);
+      const seen = device?.lastLocationAt
+        ? new Date(device.lastLocationAt)
+        : null;
+      return seen && seen.getTime() > lastAt && seen.getTime() <= Date.now()
+        ? seen
+        : null;
+    }
+    const dayEnd = session.dayEndTime ? new Date(session.dayEndTime) : null;
+    if (
+      !dayEnd ||
+      dayEnd.getTime() <= lastAt ||
+      dayEnd.getTime() - lastAt > STOP_DEPARTURE_MAX_GAP_MS
+    )
+      return null;
+    // Ended somewhere else: the user left; that time is unknown.
+    const endLocation = validLocation(session.dayEndLocation);
+    if (
+      endLocation &&
+      distanceMeters(
+        [lastPoint.latitude, lastPoint.longitude],
+        [endLocation.latitude, endLocation.longitude],
+      ) > this.trackingSettings.current.stopRadiusM
+    )
+      return null;
+    return dayEnd;
+  }
+
+  /**
+   * Time the location was known during the work sessions: between two points
+   * at most TRACKED_MAX_GAP_MS apart, or inside a stop (standing still sends
+   * only unstored "still here" pings). The rest is not tracked; gaps of
+   * NOT_TRACKED_EVENT_MIN_MS or more are listed for the timeline.
+   */
+  private trackingCoverage(
+    sessions: Record<string, any>[],
+    points: Point[],
+    stops: TimelineEvent[],
+    dayEndBound: Date,
+  ) {
+    // A session left open (never ended) counts only until now, and never past
+    // the end of the day being viewed.
+    const now = Math.min(Date.now(), dayEndBound.getTime());
+    const covered: [number, number][] = [];
+    for (let i = 1; i < points.length; i += 1) {
+      const a = points[i - 1].capturedAt.getTime();
+      const b = points[i].capturedAt.getTime();
+      if (b - a <= TRACKED_MAX_GAP_MS) covered.push([a, b]);
+    }
+    for (const stop of stops)
+      if (stop.end)
+        covered.push([
+          new Date(stop.start).getTime(),
+          new Date(stop.end).getTime(),
+        ]);
+    covered.sort((x, y) => x[0] - y[0]);
+    const merged: [number, number][] = [];
+    for (const [s, e] of covered) {
+      const last = merged[merged.length - 1];
+      if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+      else merged.push([s, e]);
+    }
+
+    let trackedMs = 0;
+    let workMs = 0;
+    const gaps: { start: Date; end: Date; minutes: number }[] = [];
+    for (const session of sessions) {
+      const start = new Date(session.dayStartTime).getTime();
+      const end = session.dayEndTime
+        ? Math.min(
+            new Date(session.dayEndTime).getTime(),
+            dayEndBound.getTime(),
+          )
+        : String(session.status).toUpperCase() === 'ACTIVE'
+          ? now
+          : start;
+      if (!(end > start)) continue;
+      workMs += end - start;
+      let cursor = start;
+      for (const [s, e] of merged) {
+        if (e <= start || s >= end) continue;
+        const from = Math.max(s, start);
+        const to = Math.min(e, end);
+        if (from > cursor && from - cursor >= NOT_TRACKED_EVENT_MIN_MS)
+          gaps.push({
+            start: new Date(cursor),
+            end: new Date(from),
+            minutes: (from - cursor) / 60_000,
+          });
+        trackedMs += Math.max(0, to - Math.max(from, cursor));
+        cursor = Math.max(cursor, to);
+      }
+      if (end - cursor >= NOT_TRACKED_EVENT_MIN_MS)
+        gaps.push({
+          start: new Date(cursor),
+          end: new Date(end),
+          minutes: (end - cursor) / 60_000,
+        });
+    }
+    return {
+      trackedMinutes: trackedMs / 60_000,
+      notTrackedMinutes: Math.max(0, workMs - trackedMs) / 60_000,
+      gaps,
+    };
+  }
+
+  private detectStops(points: Point[], openStopUntil: Date | null = null) {
     const settings = this.trackingSettings.current;
     const {
       stopRadiusM: STOP_RADIUS_METERS,
@@ -775,7 +1042,9 @@ export class DayRouteService {
         departure.capturedAt.getTime() - last.capturedAt.getTime() <=
           STOP_DEPARTURE_MAX_GAP_MS
           ? departure.capturedAt
-          : last.capturedAt;
+          : !departure && openStopUntil && openStopUntil > last.capturedAt
+            ? openStopUntil
+            : last.capturedAt;
       const minutes = minutesBetween(anchor.capturedAt, leftAt);
       if (minutes >= STOP_MIN_MINUTES) {
         stops.push({
