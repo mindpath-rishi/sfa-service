@@ -29,6 +29,8 @@ import { NotificationService } from '../notification/notification.service';
 import { VanInventoryService } from '../van-inventory/van-inventory.service';
 import { StockUnloadRequestQueryDto } from './dto/stock-unload-request-query.dto';
 import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
+import { isBackOfficeUser } from 'src/core/guards/back-office-only.guard';
+import { isSuperAdmin } from 'src/core/guards/super-admin.guard';
 
 type CreateFromDayEndInput = {
   workSessionId: string;
@@ -48,6 +50,19 @@ type CreateFromDayEndInput = {
     value?: number;
     unitQtyInCase?: number;
   }>;
+};
+
+/**
+ * Same rule as the back-office guard: role name or role id is ADMIN or
+ * SUPER_ADMIN ("Super Admin" too), or the role is the system admin. Checking
+ * only roleId for "ADMIN" missed admins whose roleId is generated (RID-001).
+ */
+const isUnloadAdmin = () => {
+  const ctx = RequestContextStore.getStore();
+  return (
+    isBackOfficeUser(ctx?.role, ctx?.roleId) ||
+    isSuperAdmin(ctx?.role, ctx?.roleId)
+  );
 };
 
 @Injectable()
@@ -83,7 +98,12 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
     if (session) employeeQuery.session(session);
     const employee = await employeeQuery;
     const hierarchyPath = employee?.hierarchyPath || [];
-    const managerId = hierarchyPath[hierarchyPath.length - 1];
+    // The direct manager: whoever holds the position this salesman's position
+    // reports to. The last entry of hierarchyPath is not always the manager
+    // (requests went to someone who never saw them).
+    const managerId =
+      (await this.reportingManagerOf(input.employeeId)) ||
+      hierarchyPath[hierarchyPath.length - 1];
 
     const request = await this.save(
       {
@@ -112,7 +132,9 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
       { session },
     );
 
-    const hierarchyRecipients = [...new Set(hierarchyPath.filter(Boolean))];
+    const hierarchyRecipients = [
+      ...new Set([managerId, ...hierarchyPath].filter(Boolean)),
+    ];
     await Promise.all(
       hierarchyRecipients.map((recipientId) =>
         this.notificationService.create({
@@ -156,15 +178,20 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
     } = query;
     const ctx = RequestContextStore.getStore();
 
-    const isAdmin = String(ctx?.roleId || '')
-      .toUpperCase()
-      .includes('ADMIN');
     const filter: Record<string, any> = Object.fromEntries(
       Object.entries(requestedFilters).filter(([, value]) => value),
     );
 
-    if (!isAdmin) {
-      filter.managerId = ctx?.userId;
+    if (!isUnloadAdmin()) {
+      // A manager sees the requests of everyone who reports to them.
+      filter.$and = [
+        {
+          $or: [
+            { managerId: ctx?.userId },
+            { employeeId: { $in: await this.teamOf(ctx?.userId) } },
+          ],
+        },
+      ];
     }
 
     if (startDate || endDate) {
@@ -246,13 +273,8 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
     }
 
     const ctx = RequestContextStore.getStore();
-    const isAdmin = String(ctx?.roleId || '')
-      .toUpperCase()
-      .includes('ADMIN');
     const canView =
-      isAdmin ||
-      request.managerId === ctx?.userId ||
-      request.employeeId === ctx?.userId;
+      request.employeeId === ctx?.userId || (await this.canResolve(request));
 
     if (!canView) {
       throw new ForbiddenException(
@@ -308,7 +330,7 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
 
   async approve(unloadRequestId: string, remarks?: string) {
     const request = await this.getPending(unloadRequestId);
-    this.assertApprover(request);
+    await this.assertApprover(request);
     const ctx = RequestContextStore.getStore();
 
     await this.withTransaction(async (session) => {
@@ -386,7 +408,7 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
 
   async reject(unloadRequestId: string, reason?: string) {
     const request = await this.getPending(unloadRequestId);
-    this.assertApprover(request);
+    await this.assertApprover(request);
     const wasUpdated = await this.updateOne(
       {
         unloadRequestId,
@@ -429,13 +451,71 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
     return request;
   }
 
-  private assertApprover(request: StockUnloadRequest) {
-    const ctx = RequestContextStore.getStore();
-    const isAdmin = String(ctx?.roleId || '')
-      .toUpperCase()
-      .includes('ADMIN');
+  private positions() {
+    return this.employeeModel.db.collection('position_master');
+  }
 
-    if (!isAdmin && request.managerId !== ctx?.userId) {
+  /** Employee holding the position `employeeId`'s position reports to. */
+  private async reportingManagerOf(employeeId: string) {
+    const own = await this.positions().findOne(
+      { employeeId, isDeleted: { $ne: true } },
+      { projection: { reportTo: 1 } },
+    );
+    if (!own?.reportTo) return undefined;
+    const manager = await this.positions().findOne(
+      { positionId: own.reportTo, isDeleted: { $ne: true } },
+      { projection: { employeeId: 1 } },
+    );
+    return manager?.employeeId ? String(manager.employeeId) : undefined;
+  }
+
+  /**
+   * Employees below `userId`: positions reporting to theirs, all the way
+   * down, plus anyone whose hierarchyPath names them.
+   */
+  private async teamOf(userId?: string): Promise<string[]> {
+    if (!userId) return [];
+    const team = new Set<string>();
+    const mine = await this.positions()
+      .find({ employeeId: userId, isDeleted: { $ne: true } })
+      .project({ positionId: 1 })
+      .toArray();
+    let level = mine.map((position) => String(position.positionId));
+    const seen = new Set(level);
+    for (let depth = 0; level.length && depth < 10; depth += 1) {
+      const below = await this.positions()
+        .find({ reportTo: { $in: level }, isDeleted: { $ne: true } })
+        .project({ positionId: 1, employeeId: 1 })
+        .toArray();
+      level = [];
+      for (const position of below) {
+        if (position.employeeId) team.add(String(position.employeeId));
+        const id = String(position.positionId);
+        if (!seen.has(id)) {
+          seen.add(id);
+          level.push(id);
+        }
+      }
+    }
+    const byPath = await this.employeeModel
+      .find(
+        { hierarchyPath: userId, isDeleted: { $ne: true } },
+        { employeeId: 1 },
+      )
+      .lean();
+    byPath.forEach((employee) => team.add(String(employee.employeeId)));
+    return [...team];
+  }
+
+  /** Admins, the manager on the request, or anyone above the salesman. */
+  private async canResolve(request: StockUnloadRequest) {
+    const ctx = RequestContextStore.getStore();
+    if (isUnloadAdmin() || request.managerId === ctx?.userId) return true;
+    return (await this.teamOf(ctx?.userId)).includes(request.employeeId);
+  }
+
+  private async assertApprover(request: StockUnloadRequest) {
+    if (!(await this.canResolve(request))) {
       throw new ForbiddenException(
         'Only the reporting manager or an admin can resolve this request',
       );
