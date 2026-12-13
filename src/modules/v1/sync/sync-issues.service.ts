@@ -131,7 +131,9 @@ export class SyncIssuesService implements OnModuleInit {
                       { $eq: ['$queueId', '$$queueId'] },
                       { $eq: ['$localId', '$$localId'] },
                       // Resolved issues show the decision that fixed them.
-                      ...(resolvedOnly ? [] : [{ $eq: ['$status', 'WAITING'] }]),
+                      ...(resolvedOnly
+                        ? []
+                        : [{ $eq: ['$status', 'WAITING'] }]),
                     ],
                   },
                 },
@@ -312,16 +314,14 @@ export class SyncIssuesService implements OnModuleInit {
   async resolve(auditId: string, dto: ResolveSyncIssueDto) {
     const audit = await this.getAudit(auditId);
 
-    const latest = await this.connection
-      .collection(AUDIT_COLLECTION)
-      .findOne(
-        {
-          ownerId: audit.ownerId,
-          queueId: audit.queueId,
-          localId: audit.localId,
-        },
-        { sort: { createdAt: -1 }, projection: { status: 1 } },
-      );
+    const latest = await this.connection.collection(AUDIT_COLLECTION).findOne(
+      {
+        ownerId: audit.ownerId,
+        queueId: audit.queueId,
+        localId: audit.localId,
+      },
+      { sort: { createdAt: -1 }, projection: { status: 1 } },
+    );
     if (latest?.status === 'SUCCESS') {
       throw new BadRequestException(
         'This change has already synced; there is nothing to resolve.',

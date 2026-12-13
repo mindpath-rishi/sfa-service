@@ -23,7 +23,7 @@ import { LocationPointsStore } from './location-points.store';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { PlaceNameService } from './place-name.service';
 import { BACKGROUND_MIN_ACCURACY_LIMIT_M } from './location-drift';
-import { removeFluctuations } from './location-fluctuation';
+import { removeFluctuations, removeExcursions } from './location-fluctuation';
 import {
   distanceMeters,
   RoadSnapService,
@@ -605,15 +605,19 @@ export class DayRouteService {
     }
     // Spikes, impossible jumps, coarse network fixes, drift and jitter
     // (points stored before the write-time filter existed still have them).
-    return removeFluctuations(
-      valid.map((point) => ({
-        point,
-        lat: point.latitude,
-        lng: point.longitude,
-        t: point.capturedAt.getTime(),
-        acc: point.accuracy,
-        spd: point.speed,
-      })),
+    // Then out-and-back excursions (A, B, A, C, A …) that each single-step
+    // check lets through: they added kilometres to a parked salesman.
+    return removeExcursions(
+      removeFluctuations(
+        valid.map((point) => ({
+          point,
+          lat: point.latitude,
+          lng: point.longitude,
+          t: point.capturedAt.getTime(),
+          acc: point.accuracy,
+          spd: point.speed,
+        })),
+      ),
     ).map(({ point, lat, lng, acc }) => ({
       ...point,
       latitude: lat,

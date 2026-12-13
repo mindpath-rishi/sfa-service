@@ -12,6 +12,7 @@ import { repairsTotal } from 'src/core/metrics/app-metrics';
 import { IdGenerator } from 'src/shared/utils/id-generator.utils';
 import { DiagnosticsService } from '../diagnostics/diagnostics.service';
 import { SaleService } from '../sale/sale.service';
+import { SyncService } from '../sync/sync.service';
 import { VanInventoryTopupService } from '../van-inventory-topup/van-inventory-topup.service';
 import type { RepairAction } from './feature-debug.types';
 import { startOfDay } from './inspectors/shared';
@@ -31,6 +32,7 @@ export class RepairsService {
     private readonly saleService: SaleService,
     private readonly topupService: VanInventoryTopupService,
     private readonly diagnostics: DiagnosticsService,
+    private readonly syncService: SyncService,
   ) {}
 
   private col(name: string) {
@@ -105,6 +107,8 @@ export class RepairsService {
         return this.closeArrivals({ employeeId: id });
       case 'REVERSE_DUPLICATE_DEDUCTION':
         return this.reverseDuplicateDeduction(id, by);
+      case 'REPAIR_OFFLINE_SALE':
+        return this.syncService.repairOfflineSale(id);
       case 'RETRY_ERP_SALE':
         return this.saleService.retrySaleToERP(id);
       case 'RETRY_ERP_TOPUPS': {

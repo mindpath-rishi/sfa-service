@@ -275,3 +275,45 @@ export function removeFluctuations<T extends Fix>(fixes: T[]): T[] {
   if (suspect) out.push(suspect);
   return out;
 }
+
+/** An excursion that returns this close to where it left is a fluctuation. */
+export const EXCURSION_RETURN_METERS = 25;
+/** ...when it lasts at most this long. */
+export const EXCURSION_MAX_MS = 2 * 60_000;
+
+/**
+ * Removes out-and-back excursions while standing still: the phone leaves a
+ * spot (one or several bad fixes, 30–200 m away) and within EXCURSION_MAX_MS
+ * returns within EXCURSION_RETURN_METERS of it, with the device never
+ * reporting movement on two consecutive fixes in between. Single-step checks
+ * miss these when the bad fixes alternate (A, B, A, C, A …) or claim good
+ * accuracy; they added kilometres and drawn "routes" to a parked salesman.
+ * A real walk or drive there and back reports speed, or takes longer.
+ */
+export function removeExcursions<T extends Fix>(fixes: T[]): T[] {
+  if (fixes.length < 3) return fixes;
+  const out: T[] = [];
+  let i = 0;
+  while (i < fixes.length) {
+    const home = fixes[i];
+    out.push(home);
+    let returnAt = -1;
+    let left = false;
+    let movingRun = 0;
+    for (let j = i + 1; j < fixes.length; j += 1) {
+      const fix = fixes[j];
+      if (fix.t - home.t > EXCURSION_MAX_MS) break;
+      movingRun = reportsMoving(fix) ? movingRun + 1 : 0;
+      if (movingRun >= 2) break; // the device says it is really moving
+      const meters = fixDistance(home, fix);
+      if (meters > EXCURSION_RETURN_METERS) {
+        left = true;
+      } else if (left) {
+        returnAt = j; // back home after leaving: keep looking for a later return
+      }
+    }
+    // Skip everything between leaving and the last return; resume from it.
+    i = returnAt > 0 ? returnAt : i + 1;
+  }
+  return out;
+}

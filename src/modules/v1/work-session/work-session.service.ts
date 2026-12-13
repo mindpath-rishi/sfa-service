@@ -1321,6 +1321,10 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
                 },
               },
             },
+            // Several ACTIVE route sessions (e.g. one left from a van change):
+            // use the most recent, not whichever Mongo returns first.
+            { $sort: { createdAt: -1 } },
+            { $limit: 1 },
           ],
           as: 'selectedRoute',
         },

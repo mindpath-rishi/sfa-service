@@ -17,6 +17,11 @@ const REPAIRS: Record<RepairAction, { label: string; confirm: string }> = {
     confirm:
       'Keeps the first stock deduction per product, reverses the extra ones and puts that stock back on the van and in the day stock.',
   },
+  REPAIR_OFFLINE_SALE: {
+    label: 'Fix & create missing records',
+    confirm:
+      'Undoes sale lines saved twice (only an exact multiple of the sale), then creates what is missing: payment record, reporting hierarchy and stock deduction. Nothing is sent to ERP.',
+  },
   RETRY_ERP_SALE: {
     label: 'Retry ERP sync',
     confirm: 'Sends this sale to ERP again now.',

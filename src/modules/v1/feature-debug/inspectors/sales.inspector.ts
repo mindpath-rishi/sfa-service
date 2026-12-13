@@ -340,6 +340,12 @@ export const salesInspector: FeatureInspector = {
     );
     checks.push(erpCheck('ERP sync', sale));
     offerRepair(checks, 'ERP sync', repair('RETRY_ERP_SALE', saleId));
+    if (sale.createdOffline) {
+      // Offline sales: fix doubled lines and create missing records (no ERP).
+      const fix = repair('REPAIR_OFFLINE_SALE', saleId);
+      for (const label of ['Item value', 'Item quantity', 'Payment'])
+        offerRepair(checks, label, fix);
+    }
     if (twice.length)
       offerRepair(
         checks,

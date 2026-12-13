@@ -4,6 +4,8 @@ import {
   refineHeldPosition,
   removeFluctuations,
   type Fix,
+  removeExcursions,
+  fixDistance,
 } from './location-fluctuation';
 
 const BASE = { lat: -12.8, lng: 28.2 };
@@ -127,5 +129,61 @@ describe('held position refinement (arrive on the road, walk indoors)', () => {
     const last = out[out.length - 1];
     const metersFromHome = Math.abs(last.lat - home.lat) * 111_320;
     expect(metersFromHome).toBeLessThan(2);
+  });
+});
+
+describe('removeExcursions (parked salesman, alternating bad fixes)', () => {
+  // Real trail of a phone that never moved (12 Dec): every few fixes jump
+  // ~30–170 m west and come straight back.
+  const home = { lat: 22.77137, lng: 75.8982 };
+  const far = { lat: 22.77121, lng: 75.89652 }; // ~170 m west
+  const near = { lat: 22.77129, lng: 75.89766 }; // ~55 m west
+  const at = (p: { lat: number; lng: number }, s: number) => ({
+    ...p,
+    t: s * 1000,
+    acc: 10,
+  });
+
+  it('drops out-and-back excursions so the parked spot travels 0 km', () => {
+    const fixes = [
+      at(home, 0),
+      at(far, 11),
+      at(home, 23),
+      at(near, 34),
+      at(home, 45),
+      at(far, 70),
+      at(home, 82),
+      at(home, 140),
+    ];
+    const kept = removeExcursions(fixes);
+    expect(kept.every((f) => fixDistance(f, { ...home, t: 0 }) <= 25)).toBe(
+      true,
+    );
+  });
+
+  it('keeps a real move that does not come back', () => {
+    const shop = { lat: 22.7725, lng: 75.8995 }; // ~190 m away
+    const fixes = [
+      at(home, 0),
+      at(near, 30),
+      at(shop, 60),
+      at(shop, 120),
+      at(shop, 200),
+    ];
+    expect(removeExcursions(fixes)).toHaveLength(5);
+  });
+
+  it('keeps a trip out and back when the phone reports driving speed', () => {
+    const driving = (p: { lat: number; lng: number }, s: number) => ({
+      ...at(p, s),
+      spd: 8,
+    });
+    const fixes = [
+      at(home, 0),
+      driving(far, 30),
+      driving(far, 45),
+      at(home, 90),
+    ];
+    expect(removeExcursions(fixes)).toHaveLength(4);
   });
 });

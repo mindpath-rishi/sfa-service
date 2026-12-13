@@ -45,7 +45,7 @@ const MIN_MATCH_CONFIDENCE = 0.5;
 const MAX_DETOUR_RATIO = 1.4;
 const DETOUR_SLACK_METERS = 150;
 /** Bump when matching rules change: older cached paths are re-snapped. */
-const SNAP_VERSION = 3;
+const SNAP_VERSION = 4; // 4: input trail drops out-and-back excursions
 const SNAP_REFRESH_MS = 2 * 60 * 1000;
 /**
  * Stay = the user remained within this radius for at least STAY_MIN_MS.
