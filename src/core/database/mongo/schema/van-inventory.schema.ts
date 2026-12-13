@@ -53,14 +53,17 @@ export class VanInventory {
   // Total stock quantity in pieces
   @Prop({
     required: true,
-    min: 1,
+    // 0 is valid: sold out, or settled at unload. Never negative.
+    min: 0,
     type: Number,
   })
   quantity!: number;
 
   // Reserved quantity for orders (optional)
   @Prop({
-    min: 1,
+    // Was min 1 with default 0: every new van stock row (first top-up of a
+    // product, unload) failed validation.
+    min: 0,
     default: 0,
     type: Number,
   })
