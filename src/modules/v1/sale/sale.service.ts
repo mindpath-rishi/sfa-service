@@ -58,6 +58,7 @@ import {
   Position,
   PositionSchema,
 } from 'src/core/database/mongo/schema/position.schema';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
@@ -625,9 +626,9 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
           ]),
         ];
         const stockDayStart = new Date();
-        stockDayStart.setHours(0, 0, 0, 0);
+        stockDayStart.setTime(startOfBusinessDay(stockDayStart).getTime());
         const stockDayEnd = new Date(stockDayStart);
-        stockDayEnd.setHours(23, 59, 59, 999);
+        stockDayEnd.setTime(endOfBusinessDay(stockDayEnd).getTime());
 
         const inventoryByProduct = new Map<string, any>();
         for (const row of await this.inventoryService.findLean(
@@ -642,12 +643,30 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
           if (!inventoryByProduct.has(key)) inventoryByProduct.set(key, row);
         }
 
+        // The day stock of the salesman's running work session; the calendar
+        // day only when there is none (a session can run past midnight).
+        const runningSession = await this.model.db
+          .collection('work_sessions')
+          .findOne(
+            {
+              userId: primaryEmployee.employeeId,
+              status: 'ACTIVE',
+              isDeleted: { $ne: true },
+            },
+            {
+              session,
+              sort: { dayStartTime: -1 },
+              projection: { workSessionId: 1 },
+            },
+          );
         const dailyStockByProduct = new Map<string, any>();
         for (const row of await this.vanDailyStockService.findLean(
           {
             productId: { $in: stockProductIds },
             vanId: doc.vanId,
-            date: { $gte: stockDayStart, $lte: stockDayEnd },
+            ...(runningSession?.workSessionId
+              ? { workSessionId: runningSession.workSessionId }
+              : { date: { $gte: stockDayStart, $lte: stockDayEnd } }),
           },
           { session, sort: { createdAt: -1 } },
         )) {
@@ -673,6 +692,24 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             );
           }
 
+          const currentDailyStock = dailyStockByProduct.get(String(productId));
+
+          if (!currentDailyStock) {
+            throw new BadRequestException(
+              `Daily stock not initialized for product: ${productId}`,
+            );
+          }
+
+          // Today's van stock is what day end settles: van inventory can still
+          // show stock it does not have (it showed 1 left after today's stock
+          // ran out), and the sale drove today's closing below zero.
+          const dailyAvailable = Number(currentDailyStock.closingQty) || 0;
+          if (dailyAvailable < quantity) {
+            throw new BadRequestException(
+              `Insufficient stock for product ${productId}. Available today: ${Math.max(0, dailyAvailable)}, Required: ${quantity}`,
+            );
+          }
+
           await this.inventoryService.updateOne(
             { inventoryId: inventory.inventoryId },
             {
@@ -684,14 +721,6 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
           );
           inventory.quantity -= quantity;
 
-          const currentDailyStock = dailyStockByProduct.get(String(productId));
-
-          if (!currentDailyStock) {
-            throw new BadRequestException(
-              `Daily stock not initialized for product: ${productId}`,
-            );
-          }
-
           await this.vanDailyStockService.updateById(
             currentDailyStock._id.toString(),
             {
@@ -702,6 +731,7 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             },
             { session },
           );
+          currentDailyStock.closingQty = dailyAvailable - quantity;
 
           await this.inventoryTxnService.create(
             {
@@ -750,9 +780,13 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             Number((inventory as any).unitQtyInCase) ||
             1;
           const freePieces = freeGoodPieces(good, unitQtyInCase);
-          if (inventory.quantity < freePieces) {
+          const freeAvailable = Math.min(
+            Number(inventory.quantity) || 0,
+            Number(freeDailyStock.closingQty) || 0,
+          );
+          if (freeAvailable < freePieces) {
             freeGoodsNotGiven.push(
-              `${label}: need ${freePieces} pcs, available ${Math.max(0, Number(inventory.quantity) || 0)} pcs`,
+              `${label}: need ${freePieces} pcs, available ${Math.max(0, freeAvailable)} pcs`,
             );
             continue;
           }
@@ -768,6 +802,8 @@ export class SaleService extends MongoRepository<Sale> implements OnModuleInit {
             { $inc: { outQty: freePieces, closingQty: -freePieces } },
             { session },
           );
+          freeDailyStock.closingQty =
+            (Number(freeDailyStock.closingQty) || 0) - freePieces;
           await this.inventoryTxnService.create(
             {
               productId: good.productId,

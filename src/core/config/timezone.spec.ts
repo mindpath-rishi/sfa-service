@@ -1,56 +1,38 @@
-/**
- * Days are UTC days whatever the machine's zone. Run with different TZ
- * values (e.g. TZ=Asia/Kolkata, TZ=Africa/Lusaka, TZ=America/New_York):
- * the results must not change.
- */
-import { BUSINESS_TIMEZONE, businessDateKey } from './timezone';
-import {
-  dayBounds,
-  dayKey,
-} from '../../modules/v1/live-location/day-route.service';
-
-describe('business time zone (UTC days)', () => {
-  it('uses UTC and sets the process clock to it', () => {
-    expect(BUSINESS_TIMEZONE).toBe('UTC');
-    expect(process.env.TZ).toBe('UTC');
-    expect(new Date('2026-11-28T00:00:00Z').getTimezoneOffset()).toBe(0);
+describe('business day helpers', () => {
+  const load = (zone?: string) => {
+    jest.resetModules();
+    if (zone) process.env.APP_TIMEZONE = zone;
+    else delete process.env.APP_TIMEZONE;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('./timezone') as typeof import('./timezone');
+  };
+  afterEach(() => {
+    delete process.env.APP_TIMEZONE;
+    process.env.TZ = 'UTC';
   });
 
-  it.each([
-    // [instant, UTC day] — around Indian and Zambian midnights
-    ['2026-11-28T18:29:59Z', '2026-11-28'], // 23:59 IST
-    ['2026-11-28T18:30:00Z', '2026-11-28'], // 00:00 IST next day → still 28th UTC
-    ['2026-11-28T21:59:59Z', '2026-11-28'], // 23:59 Zambia
-    ['2026-11-28T22:00:00Z', '2026-11-28'], // 00:00 Zambia next day → still 28th UTC
-    ['2026-11-28T23:59:59Z', '2026-11-28'],
-    ['2026-11-29T00:00:00Z', '2026-11-29'], // UTC midnight: the day changes here
-  ])('%s belongs to %s', (instant, day) => {
-    expect(businessDateKey(new Date(instant))).toBe(day);
-    expect(dayKey(new Date(instant))).toBe(day);
-  });
-
-  it('plain Date math gives UTC midnights', () => {
-    const date = new Date('2026-11-28T20:15:00Z');
-    date.setHours(0, 0, 0, 0);
-    expect(date.toISOString()).toBe('2026-11-28T00:00:00.000Z');
-    expect(new Date('2026-11-28T23:30:00Z').getDate()).toBe(28);
-  });
-
-  it('a day route covers exactly one UTC day', () => {
-    const { from, to } = dayBounds('2026-11-28');
-    expect(from.toISOString()).toBe('2026-11-28T00:00:00.000Z');
-    expect(to.toISOString()).toBe('2026-11-28T23:59:59.999Z');
-  });
-
-  it('month and year edges stay on UTC dates', () => {
-    expect(businessDateKey(new Date('2026-12-31T23:59:59Z'))).toBe(
-      '2026-12-31',
+  it('UTC: same as setHours on a UTC clock', () => {
+    const { startOfBusinessDay, endOfBusinessDay } = load();
+    const at = new Date('2026-12-12T18:35:17.309Z');
+    expect(startOfBusinessDay(at).toISOString()).toBe(
+      '2026-12-12T00:00:00.000Z',
     );
-    expect(businessDateKey(new Date('2027-01-01T00:00:00Z'))).toBe(
-      '2027-01-01',
+    expect(endOfBusinessDay(at).toISOString()).toBe('2026-12-12T23:59:59.999Z');
+  });
+
+  it('Zambia (UTC+2): 23:30 UTC is already the next day', () => {
+    const { startOfBusinessDay, endOfBusinessDay } = load('Africa/Lusaka');
+    const at = new Date('2026-12-12T23:30:00Z');
+    expect(startOfBusinessDay(at).toISOString()).toBe(
+      '2026-12-12T22:00:00.000Z',
     );
-    expect(dayBounds('2027-01-01').from.toISOString()).toBe(
-      '2027-01-01T00:00:00.000Z',
-    );
+    expect(endOfBusinessDay(at).toISOString()).toBe('2026-12-13T21:59:59.999Z');
+  });
+
+  it('India (UTC+5:30): 00:05 IST belongs to that IST day', () => {
+    const { startOfBusinessDay } = load('Asia/Kolkata');
+    expect(
+      startOfBusinessDay(new Date('2026-12-12T18:35:00Z')).toISOString(),
+    ).toBe('2026-12-12T18:30:00.000Z');
   });
 });

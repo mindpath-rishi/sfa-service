@@ -28,6 +28,7 @@ import { InventoryTransactionService } from '../inventory-transaction/inventory-
 import { NotificationService } from '../notification/notification.service';
 import { VanInventoryService } from '../van-inventory/van-inventory.service';
 import { StockUnloadRequestQueryDto } from './dto/stock-unload-request-query.dto';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 type CreateFromDayEndInput = {
   workSessionId: string;
@@ -170,12 +171,12 @@ export class StockUnloadRequestService extends MongoRepository<StockUnloadReques
       filter.createdAt = {};
       if (startDate) {
         const from = new Date(startDate);
-        from.setHours(0, 0, 0, 0);
+        from.setTime(startOfBusinessDay(from).getTime());
         filter.createdAt.$gte = from;
       }
       if (endDate) {
         const to = new Date(endDate);
-        to.setHours(23, 59, 59, 999);
+        to.setTime(endOfBusinessDay(to).getTime());
         filter.createdAt.$lte = to;
       }
     }

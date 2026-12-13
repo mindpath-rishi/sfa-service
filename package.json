@@ -37,6 +37,7 @@
     "migrate:position-mapping": "ts-node -r tsconfig-paths/register scripts/migrate-position-mapping.ts",
     "migrate:sales-position-hierarchy": "ts-node -r tsconfig-paths/register scripts/migrate-sales-position-hierarchy.ts",
     "migrate:unique-visit-indexes": "ts-node -r tsconfig-paths/register scripts/migrate-unique-visit-indexes.ts",
+    "migrate:merge-van-daily-stock": "ts-node -r tsconfig-paths/register scripts/merge-van-daily-stock-duplicates.ts",
     "migrate:sync-indexes": "ts-node -r tsconfig-paths/register scripts/sync-indexes.ts",
     "migrate:search-tokens": "ts-node -r tsconfig-paths/register scripts/backfill-search-tokens.ts"
   },

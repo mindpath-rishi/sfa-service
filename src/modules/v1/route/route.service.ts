@@ -38,6 +38,7 @@ import { ShopVisitStatus } from 'src/shared/enums/shop-visit.enums';
 import { SaleStatus } from 'src/shared/enums/sale.enums';
 import * as XLSX from 'xlsx';
 import { ClientSession } from 'mongoose';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
 
@@ -1832,24 +1833,36 @@ export class RouteService extends MongoRepository<Route> {
      */
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const lastOrderAsDate = {
-      $convert: { input: '$lastOrderDate', to: 'date', onError: null, onNull: null },
+      $convert: {
+        input: '$lastOrderDate',
+        to: 'date',
+        onError: null,
+        onNull: null,
+      },
     };
     // Same rule as the app: no order ever, or the last one is 30+ days old
     const noRecentOrder = {
-      $or: [{ $eq: [lastOrderAsDate, null] }, { $lt: [lastOrderAsDate, thirtyDaysAgo] }],
+      $or: [
+        { $eq: [lastOrderAsDate, null] },
+        { $lt: [lastOrderAsDate, thirtyDaysAgo] },
+      ],
     };
     const activityMatches: Record<string, any>[] = [];
     if (tab === 'visited') activityMatches.push({ isVisited: true });
     if (tab === 'not_visited') activityMatches.push({ isVisited: false });
-    if (tab === 'no_order') activityMatches.push({ isVisited: true, hasSale: false });
+    if (tab === 'no_order')
+      activityMatches.push({ isVisited: true, hasSale: false });
     if (tab === 'no_order_30d') activityMatches.push({ $expr: noRecentOrder });
     const wantsVisited = visitStatusList.includes('COMPLETED');
     const wantsNotVisited = visitStatusList.includes('NOT_VISITED');
-    if (wantsVisited !== wantsNotVisited) activityMatches.push({ isVisited: wantsVisited });
+    if (wantsVisited !== wantsNotVisited)
+      activityMatches.push({ isVisited: wantsVisited });
     if (visitStatus === 'VISITED' || visitStatus === 'NOT_VISITED') {
       activityMatches.push({ isVisited: visitStatus === 'VISITED' });
     }
-    const activityFilter: PipelineStage[] = activityMatches.map((match) => ({ $match: match }));
+    const activityFilter: PipelineStage[] = activityMatches.map((match) => ({
+      $match: match,
+    }));
 
     /* ======================================================
      * 1️⃣ VALIDATE ROUTE
@@ -1865,10 +1878,10 @@ export class RouteService extends MongoRepository<Route> {
     }
 
     const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    todayStart.setTime(startOfBusinessDay(todayStart).getTime());
 
     const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    todayEnd.setTime(endOfBusinessDay(todayEnd).getTime());
 
     /* ======================================================
      * 2️⃣ PIPELINE
@@ -1990,7 +2003,6 @@ export class RouteService extends MongoRepository<Route> {
           },
         },
       },
-
     ];
 
     // Today's visits, sales and non-sales per outlet (the expensive lookups).
@@ -2441,121 +2453,120 @@ export class RouteService extends MongoRepository<Route> {
           },
         },
       },
-
     ];
 
     const summaryStages: any[] = [
-            {
-              $group: {
-                _id: null,
+      {
+        $group: {
+          _id: null,
 
-                totalOrderValue: {
-                  $sum: {
-                    $sum: {
-                      $map: {
-                        input: {
-                          $ifNull: ['$allSaleItems', []],
-                        },
-                        as: 'item',
-                        in: {
-                          $ifNull: ['$$item.totalValue', 0],
-                        },
-                      },
-                    },
+          totalOrderValue: {
+            $sum: {
+              $sum: {
+                $map: {
+                  input: {
+                    $ifNull: ['$allSaleItems', []],
+                  },
+                  as: 'item',
+                  in: {
+                    $ifNull: ['$$item.totalValue', 0],
                   },
                 },
+              },
+            },
+          },
 
-                totalCases: {
-                  $sum: {
-                    $sum: {
-                      $map: {
-                        input: {
-                          $ifNull: ['$allSaleItems', []],
-                        },
-                        as: 'item',
-                        in: {
-                          $add: [
-                            {
-                              $ifNull: ['$$item.caseQty', 0],
-                            },
-                            {
-                              $cond: [
-                                {
-                                  $gt: ['$$item.unitQtyInCase', 0],
-                                },
-                                {
-                                  $divide: [
-                                    {
-                                      $ifNull: ['$$item.pieceQty', 0],
-                                    },
-                                    '$$item.unitQtyInCase',
-                                  ],
-                                },
-                                0,
-                              ],
-                            },
-                          ],
-                        },
+          totalCases: {
+            $sum: {
+              $sum: {
+                $map: {
+                  input: {
+                    $ifNull: ['$allSaleItems', []],
+                  },
+                  as: 'item',
+                  in: {
+                    $add: [
+                      {
+                        $ifNull: ['$$item.caseQty', 0],
                       },
-                    },
+                      {
+                        $cond: [
+                          {
+                            $gt: ['$$item.unitQtyInCase', 0],
+                          },
+                          {
+                            $divide: [
+                              {
+                                $ifNull: ['$$item.pieceQty', 0],
+                              },
+                              '$$item.unitQtyInCase',
+                            ],
+                          },
+                          0,
+                        ],
+                      },
+                    ],
                   },
                 },
-
-                totalVisitedShop: {
-                  $sum: '$visitCountForSummary',
-                },
-
-                totalProductiveCall: {
-                  $sum: '$productiveCallCountForSummary',
-                },
-
-                totalNonProductiveCall: {
-                  $sum: '$nonProductiveCallCountForSummary',
-                },
-
-                totalNonSaleCall: {
-                  $sum: '$nonSaleCallCountForSummary',
-                },
               },
             },
+          },
 
-            {
-              $addFields: {
-                LPSC: {
-                  $cond: [
-                    {
-                      $gt: ['$totalVisitedShop', 0],
-                    },
-                    {
-                      $round: [
-                        {
-                          $divide: ['$totalCases', '$totalVisitedShop'],
-                        },
-                        2,
-                      ],
-                    },
-                    0,
-                  ],
-                },
-              },
-            },
+          totalVisitedShop: {
+            $sum: '$visitCountForSummary',
+          },
 
-            {
-              $project: {
-                _id: 0,
-                totalOrderValue: {
-                  $round: ['$totalOrderValue', 2],
-                },
-                totalCases: {
-                  $round: ['$totalCases', 2],
-                },
-                totalVisitedShop: 1,
-                totalProductiveCall: 1,
-                totalNonProductiveCall: 1,
-                totalNonSaleCall: 1,
-                LPSC: 1,
+          totalProductiveCall: {
+            $sum: '$productiveCallCountForSummary',
+          },
+
+          totalNonProductiveCall: {
+            $sum: '$nonProductiveCallCountForSummary',
+          },
+
+          totalNonSaleCall: {
+            $sum: '$nonSaleCallCountForSummary',
+          },
+        },
+      },
+
+      {
+        $addFields: {
+          LPSC: {
+            $cond: [
+              {
+                $gt: ['$totalVisitedShop', 0],
               },
-            },
+              {
+                $round: [
+                  {
+                    $divide: ['$totalCases', '$totalVisitedShop'],
+                  },
+                  2,
+                ],
+              },
+              0,
+            ],
+          },
+        },
+      },
+
+      {
+        $project: {
+          _id: 0,
+          totalOrderValue: {
+            $round: ['$totalOrderValue', 2],
+          },
+          totalCases: {
+            $round: ['$totalCases', 2],
+          },
+          totalVisitedShop: 1,
+          totalProductiveCall: 1,
+          totalNonProductiveCall: 1,
+          totalNonSaleCall: 1,
+          LPSC: 1,
+        },
+      },
     ];
 
     const rowProjection = {
@@ -2628,7 +2639,9 @@ export class RouteService extends MongoRepository<Route> {
      * while the user switches between them; one pass over the route.
      */
     const includeSummary = page === 1 && !search;
-    const routeStages = baseStages.filter((stage) => !statusMatch.includes(stage));
+    const routeStages = baseStages.filter(
+      (stage) => !statusMatch.includes(stage),
+    );
     const summaryPipeline: any[] = [
       ...routeStages,
       ...lastOrderStages,
@@ -2643,13 +2656,21 @@ export class RouteService extends MongoRepository<Route> {
                 total: { $sum: 1 },
                 visited: { $sum: { $cond: ['$isVisited', 1, 0] } },
                 noOrder: {
-                  $sum: { $cond: [{ $and: ['$isVisited', { $not: ['$hasSale'] }] }, 1, 0] },
+                  $sum: {
+                    $cond: [
+                      { $and: ['$isVisited', { $not: ['$hasSale'] }] },
+                      1,
+                      0,
+                    ],
+                  },
                 },
                 noOrder30d: { $sum: { $cond: [noRecentOrder, 1, 0] } },
               },
             },
           ],
-          byStatus: [{ $group: { _id: '$customer.status', count: { $sum: 1 } } }],
+          byStatus: [
+            { $group: { _id: '$customer.status', count: { $sum: 1 } } },
+          ],
         },
       },
     ];
@@ -2680,7 +2701,10 @@ export class RouteService extends MongoRepository<Route> {
           byStatus: Object.fromEntries(
             (facets?.byStatus ?? [])
               .filter((row: { _id?: string }) => row._id)
-              .map((row: { _id: string; count: number }) => [row._id, row.count]),
+              .map((row: { _id: string; count: number }) => [
+                row._id,
+                row.count,
+              ]),
           ),
         }
       : undefined;

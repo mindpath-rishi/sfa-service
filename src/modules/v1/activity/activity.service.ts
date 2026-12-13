@@ -38,6 +38,7 @@ import {
   VanChangeRequestSchema,
 } from 'src/core/database/mongo/schema/van-change-request.schema';
 import { VanChangeRequestStatus } from 'src/shared/enums/van-change-request.enums';
+import { startOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class ActivityService extends MongoRepository<Activity> {
@@ -276,7 +277,7 @@ export class ActivityService extends MongoRepository<Activity> {
            * ====================================================== */
           if (inventories.length) {
             const today = new Date();
-            today.setHours(0, 0, 0, 0);
+            today.setTime(startOfBusinessDay(today).getTime());
 
             const dailyStocks = inventories.map((inv: any) => ({
               vanDailyStockId: IdGenerator.generate('VDS', 8),
@@ -303,12 +304,19 @@ export class ActivityService extends MongoRepository<Activity> {
 
             await this.vanDailyStockService.bulkUpdate(
               dailyStocks.map((stock) => ({
-                filter: {
-                  date: stock.date,
-                  vanId: stock.vanId,
-                  productId: stock.productId,
-                  workSessionId: stock.workSessionId,
-                },
+                // One row per product per work session (the date is a label).
+                filter: stock.workSessionId
+                  ? {
+                      vanId: stock.vanId,
+                      productId: stock.productId,
+                      workSessionId: stock.workSessionId,
+                    }
+                  : {
+                      date: stock.date,
+                      vanId: stock.vanId,
+                      productId: stock.productId,
+                      workSessionId: stock.workSessionId,
+                    },
                 update: {
                   $setOnInsert: stock,
                 },

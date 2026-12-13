@@ -69,6 +69,7 @@ import {
   UpdateExpenseRateDto,
   UpdateExpenseStatusDto,
 } from './dto/expense.dto';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -85,13 +86,13 @@ const ALLOWED_TRANSITIONS: Record<ExpenseStatus, ExpenseStatus[]> = {
 
 const startOfDay = (d: Date) => {
   const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
+  x.setTime(startOfBusinessDay(x).getTime());
   return x;
 };
 
 const endOfDay = (d: Date) => {
   const x = new Date(d);
-  x.setHours(23, 59, 59, 999);
+  x.setTime(endOfBusinessDay(x).getTime());
   return x;
 };
 

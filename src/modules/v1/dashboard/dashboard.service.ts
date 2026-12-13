@@ -17,6 +17,7 @@ import { RequestContextStore } from 'src/core/context/request-context';
 import { SaleStatus } from 'src/shared/enums/sale.enums';
 import { Van } from 'src/core/database/mongo/schema/van.schema';
 import { RouteCustomerMapping } from 'src/core/database/mongo/schema/route-customer-mapping.schema';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 type SalesSeriesPoint = {
   label: string;
@@ -226,13 +227,13 @@ export class DashboardService {
 
   private getDateRanges(query: DashboardQueryDto) {
     const to = query.to ? new Date(query.to) : new Date();
-    to.setHours(23, 59, 59, 999);
+    to.setTime(endOfBusinessDay(to).getTime());
 
     const from = query.from ? new Date(query.from) : new Date(to);
     if (!query.from) {
       from.setDate(from.getDate() - 6);
     }
-    from.setHours(0, 0, 0, 0);
+    from.setTime(startOfBusinessDay(from).getTime());
 
     const durationMs = to.getTime() - from.getTime();
     const previousTo = new Date(from.getTime() - 1);

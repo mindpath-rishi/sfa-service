@@ -21,6 +21,7 @@ import { UpdateVanErpClosingDto } from './dto/update-van-erp-closing.dto';
 import { VanErpClosingQueryDto } from './dto/van-erp-closing-query.dto';
 import { OracleRepository } from 'src/core/database/oracle/oracle.repository';
 import { VanErpClosingStatus } from 'src/shared/enums/van-erp-closing.enums';
+import { endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class VanErpClosingService extends MongoRepository<VanErpClosing> {
@@ -33,7 +34,7 @@ export class VanErpClosingService extends MongoRepository<VanErpClosing> {
 
   async getLatestOpeningStock(vanId: string, asOf = new Date()) {
     const endOfDay = new Date(asOf);
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     return this.model.aggregate([
       {

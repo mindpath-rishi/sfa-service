@@ -20,6 +20,7 @@ import { CreateVanDailyStockDto } from './dto/create-van-daily-stock.dto';
 import { UpdateVanDailyStockDto } from './dto/update-van-daily-stock.dto';
 import { VanDailyStockQueryDto } from './dto/van-daily-stock-query.dto';
 import { IdGenerator } from 'src/shared/utils/id-generator.utils';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class VanDailyStockService extends MongoRepository<VanDailyStock> {
@@ -844,10 +845,10 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
      * ======================================================
      */
     const targetDate = new Date(date || new Date());
-    targetDate.setHours(0, 0, 0, 0);
+    targetDate.setTime(startOfBusinessDay(targetDate).getTime());
 
     const endDate = new Date(targetDate);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     /**
      * ======================================================
@@ -912,18 +913,16 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
      * 3. MATCH FILTER
      * ======================================================
      */
-    const matchFilter: Record<string, unknown> = {
-      vanId,
-      date: {
-        $gte: targetDate,
-        $lte: endDate,
-      },
-      isDeleted: { $ne: true },
-    };
-
-    if (workSessionId) {
-      matchFilter.workSessionId = workSessionId;
-    }
+    // A work session is the working day: its rows are matched by session
+    // alone (a date can differ: late top-up accept, a session past midnight).
+    // The calendar day is only the fallback without a session.
+    const matchFilter: Record<string, unknown> = workSessionId
+      ? { vanId, workSessionId, isDeleted: { $ne: true } }
+      : {
+          vanId,
+          date: { $gte: targetDate, $lte: endDate },
+          isDeleted: { $ne: true },
+        };
 
     /**
      * ======================================================
@@ -933,6 +932,34 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
     const result = await this.model.aggregate([
       {
         $match: matchFilter,
+      },
+      // One line per product even if a product has more than one row.
+      {
+        $group: {
+          _id: '$productId',
+          row: { $first: '$$ROOT' },
+          openingQty: { $sum: { $ifNull: ['$openingQty', 0] } },
+          inQty: { $sum: { $ifNull: ['$inQty', 0] } },
+          outQty: { $sum: { $ifNull: ['$outQty', 0] } },
+          adjustmentQty: { $sum: { $ifNull: ['$adjustmentQty', 0] } },
+          closingQty: { $sum: { $ifNull: ['$closingQty', 0] } },
+        },
+      },
+      {
+        $replaceRoot: {
+          newRoot: {
+            $mergeObjects: [
+              '$row',
+              {
+                openingQty: '$openingQty',
+                inQty: '$inQty',
+                outQty: '$outQty',
+                adjustmentQty: '$adjustmentQty',
+                closingQty: '$closingQty',
+              },
+            ],
+          },
+        },
       },
       {
         $lookup: {
@@ -1097,8 +1124,10 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
             $multiply: ['$closingQty', '$pieceNetWeight'],
           },
 
+          // $trunc, not $floor: a negative quantity (oversold) keeps cases and
+          // pieces the same sign; -2 pieces showed as -1 case -2 pieces.
           openingCases: {
-            $floor: {
+            $trunc: {
               $divide: ['$openingQty', '$unitQtyInCase'],
             },
           },
@@ -1107,7 +1136,7 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
           },
 
           inCases: {
-            $floor: {
+            $trunc: {
               $divide: ['$inQty', '$unitQtyInCase'],
             },
           },
@@ -1116,7 +1145,7 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
           },
 
           outCases: {
-            $floor: {
+            $trunc: {
               $divide: ['$outQty', '$unitQtyInCase'],
             },
           },
@@ -1125,7 +1154,7 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
           },
 
           closingCases: {
-            $floor: {
+            $trunc: {
               $divide: ['$closingQty', '$unitQtyInCase'],
             },
           },
@@ -1205,6 +1234,55 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
 
     /**
      * ======================================================
+     * FREE GOODS (scheme): their own section, not counted as sold
+     * ======================================================
+     * outQty holds sold + free; the free part is in the SALE stock movements
+     * marked "Free goods (scheme) ..." (online and offline sales).
+     */
+    const freeByProduct = await this.freeGoodsQuantities(
+      vanId,
+      workSessionId,
+      targetDate,
+      endDate,
+    );
+    let freeQtyTotal = 0;
+    let freeValueTotal = 0;
+    let freeWeightTotal = 0;
+    for (const p of data.products || []) {
+      const outQty = Number(p.outQty) || 0;
+      const freeQty = Math.min(
+        freeByProduct.get(String(p.productId)) ?? 0,
+        Math.max(0, outQty),
+      );
+      const unit = Number(p.unitQtyInCase) || 1;
+      const weightPerPiece =
+        outQty > 0 ? (Number(p.soldWeight) || 0) / outQty : 0;
+      const freeValue = freeQty * (Number(p.piecePrice) || 0);
+      const freeWeight = freeQty * weightPerPiece;
+      p.freeQty = freeQty;
+      p.freeCases = Math.trunc(freeQty / unit);
+      p.freePieces = freeQty % unit;
+      p.freeValue = freeValue;
+      p.freeWeight = freeWeight;
+      p.freeItems = p.freeCases + p.freePieces;
+      if (freeQty > 0) {
+        const soldQty = outQty - freeQty;
+        p.outQty = soldQty;
+        p.outCases = Math.trunc(soldQty / unit);
+        p.outPieces = soldQty % unit;
+        p.soldValue = (Number(p.soldValue) || 0) - freeValue;
+        p.soldWeight = (Number(p.soldWeight) || 0) - freeWeight;
+      }
+      freeQtyTotal += freeQty;
+      freeValueTotal += freeValue;
+      freeWeightTotal += freeWeight;
+    }
+    data.outQty = (Number(data.outQty) || 0) - freeQtyTotal;
+    data.soldValue = (Number(data.soldValue) || 0) - freeValueTotal;
+    data.soldWeight = (Number(data.soldWeight) || 0) - freeWeightTotal;
+
+    /**
+     * ======================================================
      * FIXED SUMMARY CASE / PIECE CALC
      * ======================================================
      */
@@ -1216,8 +1294,12 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
     let outPieces = 0;
     let closingCases = 0;
     let closingPieces = 0;
+    let freeCases = 0;
+    let freePieces = 0;
 
     for (const p of data.products || []) {
+      freeCases += p.freeCases || 0;
+      freePieces += p.freePieces || 0;
       openingCases += p.openingCases || 0;
       openingPieces += p.openingPieces || 0;
 
@@ -1274,6 +1356,15 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
             value: data.soldValue || 0,
             weight: data.soldWeight || 0,
           },
+          /** Scheme free goods given today (not in sold). */
+          free: {
+            qty: freeQtyTotal,
+            cases: freeCases,
+            pieces: freePieces,
+            items: freeCases + freePieces,
+            value: freeValueTotal,
+            weight: freeWeightTotal,
+          },
           closing: {
             qty: data.closingQty || 0,
             cases: closingCases,
@@ -1286,6 +1377,51 @@ export class VanDailyStockService extends MongoRepository<VanDailyStock> {
         products: data.products || [],
       },
     };
+  }
+
+  /** Free goods (scheme) pieces per product given in the session (or day). */
+  private async freeGoodsQuantities(
+    vanId: string,
+    workSessionId: string | undefined,
+    dayStart: Date,
+    dayEnd: Date,
+  ): Promise<Map<string, number>> {
+    let from = dayStart;
+    let to = dayEnd;
+    if (workSessionId) {
+      const session = await this.model.db
+        .collection('work_sessions')
+        .findOne(
+          { workSessionId },
+          { projection: { _id: 0, dayStartTime: 1, dayEndTime: 1 } },
+        );
+      if (session?.dayStartTime) {
+        from = new Date(session.dayStartTime);
+        to = session.dayEndTime ? new Date(session.dayEndTime) : new Date();
+      }
+    }
+    const rows = await this.model.db
+      .collection('inventory_transactions')
+      .aggregate<{ _id: string; qty: number }>([
+        {
+          $match: {
+            vanId,
+            transactionType: 'SALE',
+            remark: { $regex: '^Free goods' },
+            transactionDate: { $gte: from, $lte: to },
+            isDeleted: { $ne: true },
+          },
+        },
+        { $group: { _id: '$productId', qty: { $sum: '$quantity' } } },
+      ])
+      .toArray()
+      .catch(() => []);
+    return new Map(
+      rows.map((row): [string, number] => [
+        String(row._id),
+        Number(row.qty) || 0,
+      ]),
+    );
   }
 
   private handleDuplicateError(error: any): never {

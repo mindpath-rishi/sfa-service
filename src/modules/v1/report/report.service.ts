@@ -16,6 +16,7 @@ import {
 import { ExcelColumn, ExcelHelper } from '../../../shared/utils/excel.utils';
 
 import { ProductivityReportExcelQueryDto } from './dto/productivity-report-excel-query.dto';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 interface ProductivityExcelRow {
   date: string;
@@ -94,8 +95,8 @@ export class ReportService {
     const today = new Date();
     const from = new Date(query.fromDate || query.toDate || today);
     const to = new Date(query.toDate || query.fromDate || today);
-    from.setHours(0, 0, 0, 0);
-    to.setHours(23, 59, 59, 999);
+    from.setTime(startOfBusinessDay(from).getTime());
+    to.setTime(endOfBusinessDay(to).getTime());
     if (
       Number.isNaN(from.getTime()) ||
       Number.isNaN(to.getTime()) ||

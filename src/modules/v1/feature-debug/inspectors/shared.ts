@@ -6,6 +6,7 @@ import type {
   DebugSection,
   RepairRef,
 } from '../feature-debug.types';
+import { startOfBusinessDay } from 'src/core/config/timezone';
 
 /** Values from different screens are rounded differently; compare to the cent. */
 export const sameAmount = (a: unknown, b: unknown, tolerance = 0.01) =>
@@ -34,7 +35,7 @@ const escapeRegex = (value: string) =>
 
 export const startOfDay = (value?: string | Date) => {
   const date = value ? new Date(value) : new Date();
-  date.setHours(0, 0, 0, 0);
+  date.setTime(startOfBusinessDay(date).getTime());
   return date;
 };
 

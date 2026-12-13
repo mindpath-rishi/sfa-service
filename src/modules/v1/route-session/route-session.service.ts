@@ -24,6 +24,7 @@ import { IdGenerator } from 'src/shared/utils/id-generator.utils';
 import { RequestContextStore } from 'src/core/context/request-context';
 import { ClientSession } from 'mongoose';
 import { RouteSessionStatus } from 'src/shared/enums/route-session.enums';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class RouteSessionService extends MongoRepository<RouteSession> {
@@ -191,11 +192,11 @@ export class RouteSessionService extends MongoRepository<RouteSession> {
 
           const startOfDay = new Date();
 
-          startOfDay.setHours(0, 0, 0, 0);
+          startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
 
           const endOfDay = new Date();
 
-          endOfDay.setHours(23, 59, 59, 999);
+          endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
           const filter: FilterQuery<RouteSession> = {
             userId: ctx?.userId,

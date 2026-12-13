@@ -40,6 +40,7 @@ import { Van, VanSchema } from 'src/core/database/mongo/schema/van.schema';
 import { Model } from 'mongoose';
 import { LeaveService } from '../leave/leave.service';
 import { StockUnloadRequestService } from '../stock-unload-request/stock-unload-request.service';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class WorkSessionService extends MongoRepository<WorkSession> {
@@ -702,7 +703,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
       workSession.dayStartTime ?? workSession.createdAt,
     );
     const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    todayStart.setTime(startOfBusinessDay(todayStart).getTime());
     if (!(startedAt < todayStart)) return null;
 
     const { workSessionId } = workSession;
@@ -740,7 +741,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     ]);
 
     const endOfThatDay = new Date(startedAt);
-    endOfThatDay.setHours(23, 59, 59, 999);
+    endOfThatDay.setTime(endOfBusinessDay(endOfThatDay).getTime());
     const last = candidates
       .filter((date): date is Date => !!date && !Number.isNaN(date.getTime()))
       .filter((date) => date >= startedAt && date <= endOfThatDay)
@@ -865,7 +866,7 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
      * 4. GET DAY END SUMMARY
      * ====================================================== */
     const today = new Date(endedAt);
-    today.setHours(0, 0, 0, 0);
+    today.setTime(startOfBusinessDay(today).getTime());
 
     const summaryRes = await this.vanDailyStockService.getDayEndSummary(
       vanId,
@@ -1157,10 +1158,10 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     const ctx = RequestContextStore.getStore();
 
     const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    todayStart.setTime(startOfBusinessDay(todayStart).getTime());
 
     const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    todayEnd.setTime(endOfBusinessDay(todayEnd).getTime());
 
     const pipeline: any[] = [
       /* ===== 1. MATCH ALL TODAY SESSIONS (+ a day still open from before) ===== */

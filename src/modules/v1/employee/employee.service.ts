@@ -96,10 +96,8 @@ import type { ProductPerformanceReportQueryDto } from '../report/dto/timeline-re
 import type { VehicleBreakdownReportQueryDto } from '../report/dto/timeline-report-query.dto';
 import { ProductCategory } from 'src/core/database/mongo/schema/product-category';
 import { Market } from 'src/core/database/mongo/schema/market.schema';
-import {
-  simplifyTrail,
-  stationarySince,
-} from '../live-location/path-compact';
+import { simplifyTrail, stationarySince } from '../live-location/path-compact';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 /** List trails: drop fixes the map would skip, then simplify (metres) */
 const LIST_TRAIL_MAX_ACCURACY_M = 100;
@@ -2856,7 +2854,7 @@ export class EmployeeService extends MongoRepository<Employee> {
         ? parseCalendarDate(query.date)
         : new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
 
-    startOfDay.setHours(0, 0, 0, 0);
+    startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
 
     const endOfDay = query?.endDate
       ? parseCalendarDate(query.endDate)
@@ -2864,7 +2862,7 @@ export class EmployeeService extends MongoRepository<Employee> {
         ? parseCalendarDate(query.date)
         : new Date();
 
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     const emptyData = {
       userSummary: {
@@ -3362,10 +3360,10 @@ export class EmployeeService extends MongoRepository<Employee> {
   async getEmployeeStats(employeeId: string) {
     // 📅 Get start & end of today
     const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
+    startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
 
     const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     const visitDateFilter = {
       checkInTime: {
@@ -4279,16 +4277,16 @@ export class EmployeeService extends MongoRepository<Employee> {
       ? parseCalendarDate(startDateParam)
       : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
 
-    startDate.setHours(0, 0, 0, 0);
+    startDate.setTime(startOfBusinessDay(startDate).getTime());
 
     const endDate = hasDateRange
       ? parseCalendarDate(endDateParam || startDateParam!)
       : now;
 
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    todayEnd.setTime(endOfBusinessDay(todayEnd).getTime());
 
     if (endDate > todayEnd) {
       endDate.setTime(todayEnd.getTime());
@@ -5249,13 +5247,13 @@ export class EmployeeService extends MongoRepository<Employee> {
       ? parseCalendarDate(startDateParam)
       : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
 
-    startDate.setHours(0, 0, 0, 0);
+    startDate.setTime(startOfBusinessDay(startDate).getTime());
 
     const endDate = hasDateRange
       ? parseCalendarDate(endDateParam || startDateParam!)
       : now;
 
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const normalizedGroupBy = [
       'PRIMARYCATEGORY',
@@ -5579,12 +5577,12 @@ export class EmployeeService extends MongoRepository<Employee> {
     const startDate = startDateParam
       ? parseCalendarDate(startDateParam)
       : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-    startDate.setHours(0, 0, 0, 0);
+    startDate.setTime(startOfBusinessDay(startDate).getTime());
 
     const endDate = hasDateRange
       ? parseCalendarDate(endDateParam || startDateParam!)
       : now;
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const orders = await this.saleModal
       .find({
@@ -5868,7 +5866,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const emptyData = {
       startDate,
@@ -6188,7 +6186,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const monthEndDate = new Date(
       now.getFullYear(),
@@ -7022,7 +7020,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const [targets, achievements] = await Promise.all([
       /**
@@ -7354,7 +7352,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const monthEndDate = new Date(
       now.getFullYear(),
@@ -7864,7 +7862,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const monthEndDate = new Date(
       now.getFullYear(),
@@ -8941,7 +8939,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const monthEndDate = new Date(
       now.getFullYear(),
@@ -9213,10 +9211,10 @@ export class EmployeeService extends MongoRepository<Employee> {
     }
 
     const startDate = new Date(query?.startDate || new Date());
-    startDate.setHours(0, 0, 0, 0);
+    startDate.setTime(startOfBusinessDay(startDate).getTime());
 
     const endDate = new Date(query?.endDate || new Date());
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const emptyResponse = {
       statusCode: HttpStatus.OK,
@@ -10469,7 +10467,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     );
 
     const endDate = new Date(now);
-    endDate.setHours(23, 59, 59, 999);
+    endDate.setTime(endOfBusinessDay(endDate).getTime());
 
     const emptyRow = (type: string) => ({
       type,
@@ -10870,10 +10868,10 @@ export class EmployeeService extends MongoRepository<Employee> {
     }
 
     const startOfDay = date ? parseCalendarDate(date) : new Date();
-    startOfDay.setHours(0, 0, 0, 0);
+    startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
 
     const endOfDay = date ? parseCalendarDate(date) : new Date();
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     /**
      * ==========================================
@@ -11909,7 +11907,10 @@ export class EmployeeService extends MongoRepository<Employee> {
       compact?: string | boolean;
     } = {},
   ) {
-    const compact = query.compact === true || query.compact === 'true' || query.compact === '1';
+    const compact =
+      query.compact === true ||
+      query.compact === 'true' ||
+      query.compact === '1';
     const store = RequestContextStore.getStore();
 
     const managerId = store?.userId;
@@ -11932,12 +11933,12 @@ export class EmployeeService extends MongoRepository<Employee> {
     const startOfDay = new Date(
       Math.min(selectedStart.getTime(), selectedEnd.getTime()),
     );
-    startOfDay.setHours(0, 0, 0, 0);
+    startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
 
     const endOfDay = new Date(
       Math.max(selectedStart.getTime(), selectedEnd.getTime()),
     );
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     /**
      * ==========================================
@@ -12218,8 +12219,8 @@ export class EmployeeService extends MongoRepository<Employee> {
     const toDate = parseCalendarDate(query.toDate || query.fromDate);
     const startOfRange = new Date(fromDate);
     const endOfRange = new Date(toDate);
-    startOfRange.setHours(0, 0, 0, 0);
-    endOfRange.setHours(23, 59, 59, 999);
+    startOfRange.setTime(startOfBusinessDay(startOfRange).getTime());
+    endOfRange.setTime(endOfBusinessDay(endOfRange).getTime());
 
     if (
       Number.isNaN(startOfRange.getTime()) ||
@@ -12448,8 +12449,8 @@ export class EmployeeService extends MongoRepository<Employee> {
     const toDate = parseCalendarDate(query.toDate || query.fromDate);
     const startOfRange = new Date(fromDate);
     const endOfRange = new Date(toDate);
-    startOfRange.setHours(0, 0, 0, 0);
-    endOfRange.setHours(23, 59, 59, 999);
+    startOfRange.setTime(startOfBusinessDay(startOfRange).getTime());
+    endOfRange.setTime(endOfBusinessDay(endOfRange).getTime());
 
     if (
       Number.isNaN(startOfRange.getTime()) ||
@@ -12851,8 +12852,8 @@ export class EmployeeService extends MongoRepository<Employee> {
     const toDate = parseCalendarDate(query.toDate || query.fromDate);
     const startOfRange = new Date(fromDate);
     const endOfRange = new Date(toDate);
-    startOfRange.setHours(0, 0, 0, 0);
-    endOfRange.setHours(23, 59, 59, 999);
+    startOfRange.setTime(startOfBusinessDay(startOfRange).getTime());
+    endOfRange.setTime(endOfBusinessDay(endOfRange).getTime());
 
     if (
       Number.isNaN(startOfRange.getTime()) ||
@@ -13293,10 +13294,10 @@ export class EmployeeService extends MongoRepository<Employee> {
       : new Date();
 
     const startOfDay = new Date(selectedDate);
-    startOfDay.setHours(0, 0, 0, 0);
+    startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
 
     const endOfDay = new Date(selectedDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     const employee = await this.findOne({
       employeeId: query.employeeId,
@@ -13778,9 +13779,9 @@ export class EmployeeService extends MongoRepository<Employee> {
   private getDayRange(date?: string) {
     const selectedDate = date ? parseCalendarDate(date) : new Date();
     const startOfDay = new Date(selectedDate);
-    startOfDay.setHours(0, 0, 0, 0);
+    startOfDay.setTime(startOfBusinessDay(startOfDay).getTime());
     const endOfDay = new Date(selectedDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     return { selectedDate, startOfDay, endOfDay };
   }
@@ -13792,9 +13793,9 @@ export class EmployeeService extends MongoRepository<Employee> {
       selectedDate.getMonth(),
       1,
     );
-    startOfMonth.setHours(0, 0, 0, 0);
+    startOfMonth.setTime(startOfBusinessDay(startOfMonth).getTime());
     const endOfDay = new Date(selectedDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    endOfDay.setTime(endOfBusinessDay(endOfDay).getTime());
 
     return { selectedDate, startOfMonth, endOfDay };
   }

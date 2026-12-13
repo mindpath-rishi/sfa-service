@@ -140,3 +140,11 @@ VanDailyStockSchema.index(
 
 // Sale / topup hot path: one van's rows for a set of products on a given day
 VanDailyStockSchema.index({ vanId: 1, productId: 1, date: -1 });
+
+// Rows are matched by work session (the working day), not by calendar date.
+// Not unique yet: existing duplicate rows must be merged first
+// (scripts/merge-van-daily-stock-duplicates.ts).
+VanDailyStockSchema.index(
+  { workSessionId: 1, vanId: 1, productId: 1 },
+  { name: 'van_daily_stock_session' },
+);

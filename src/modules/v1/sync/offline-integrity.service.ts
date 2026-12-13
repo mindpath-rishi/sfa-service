@@ -60,6 +60,8 @@ const SETTLE_MS = 10 * 60 * 1000;
 const WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PER_ENTITY = 2000;
 const REVIEWS = 'offline_integrity_reviews';
+/** Day stock issues are per work session and product: `<session>~<product>`. */
+const DAY_STOCK_ID_SEPARATOR = '~';
 
 const ENTITY_LABEL: Partial<Record<Entity, string>> = {
   orders: 'sale',
@@ -122,7 +124,10 @@ export class OfflineIntegrityService {
     const issues: IntegrityIssue[] = [];
     const counts: Record<string, number> = {};
     for (const entity of entities) {
-      const found = (await this.checkEntity(entity, params.ownerId)).filter(
+      const checked = await this.checkEntity(entity, params.ownerId);
+      if (entity === 'vanDailyStock')
+        checked.push(...(await this.dayStockIssues(params.ownerId)));
+      const found = checked.filter(
         (issue) => !accepted.has(`${issue.entity}:${issue.id}`),
       );
       if (found.length) counts[entity] = found.length;
@@ -209,6 +214,126 @@ export class OfflineIntegrityService {
           problems,
           repairable: entity === 'orders' && problems.length > 0,
         });
+    }
+    return issues;
+  }
+
+  /**
+   * Van day stock, online and offline alike: one row per product per work
+   * session, never below zero, and for a running session the same as what
+   * the van inventory holds. A split row or a mismatch makes day end, the
+   * stock screen and sales disagree (closing showed -1 for stock the van had).
+   */
+  async dayStockIssues(ownerId?: string): Promise<IntegrityIssue[]> {
+    const rows = await this.connection
+      .collection('van_daily_stock')
+      .find({
+        isDeleted: { $ne: true },
+        workSessionId: { $nin: [null, ''] },
+        createdAt: { $gte: new Date(Date.now() - WINDOW_MS) },
+        ...(ownerId ? { employeeId: ownerId } : {}),
+      })
+      .project({
+        workSessionId: 1,
+        vanId: 1,
+        productId: 1,
+        employeeId: 1,
+        closingQty: 1,
+        createdAt: 1,
+      })
+      .toArray();
+    if (!rows.length) return [];
+
+    type Line = {
+      workSessionId: string;
+      vanId: string;
+      productId: string;
+      employeeId?: string;
+      createdAt: Date | null;
+      rows: number;
+      closingQty: number;
+    };
+    const lines = new Map<string, Line>();
+    for (const row of rows) {
+      const key = `${row.workSessionId}/${row.vanId}/${row.productId}`;
+      const line = lines.get(key) ?? {
+        workSessionId: String(row.workSessionId),
+        vanId: String(row.vanId),
+        productId: String(row.productId),
+        employeeId: row.employeeId,
+        createdAt: row.createdAt ? new Date(row.createdAt) : null,
+        rows: 0,
+        closingQty: 0,
+      };
+      line.rows += 1;
+      line.closingQty += Number(row.closingQty) || 0;
+      lines.set(key, line);
+    }
+
+    // Running sessions: their day stock must match the van inventory.
+    const sessionIds = [
+      ...new Set([...lines.values()].map((l) => l.workSessionId)),
+    ];
+    const running = new Set(
+      (
+        await this.connection
+          .collection('work_sessions')
+          .find(
+            { workSessionId: { $in: sessionIds }, status: 'ACTIVE' },
+            { projection: { workSessionId: 1 } },
+          )
+          .toArray()
+      ).map((session) => String(session.workSessionId)),
+    );
+    const runningVans = [
+      ...new Set(
+        [...lines.values()]
+          .filter((line) => running.has(line.workSessionId))
+          .map((line) => line.vanId),
+      ),
+    ];
+    const onVan = new Map<string, number>();
+    if (runningVans.length)
+      for (const inv of await this.connection
+        .collection('inventories')
+        .find(
+          { vanId: { $in: runningVans }, isDeleted: { $ne: true } },
+          { projection: { vanId: 1, productId: 1, quantity: 1 } },
+        )
+        .toArray()) {
+        const key = `${inv.vanId}/${inv.productId}`;
+        onVan.set(key, (onVan.get(key) ?? 0) + (Number(inv.quantity) || 0));
+      }
+
+    const issues: IntegrityIssue[] = [];
+    for (const line of lines.values()) {
+      const problems: string[] = [];
+      if (line.rows > 1)
+        problems.push(
+          `${line.rows} day stock rows for product ${line.productId} in work session ${line.workSessionId} (merge: npm run migrate:merge-van-daily-stock)`,
+        );
+      if (line.closingQty < 0)
+        problems.push(
+          `Closing stock is ${line.closingQty}: more went out than the van had`,
+        );
+      if (running.has(line.workSessionId)) {
+        const inventory = onVan.get(`${line.vanId}/${line.productId}`) ?? 0;
+        if (inventory !== line.closingQty)
+          problems.push(
+            `Day stock closing ${line.closingQty} but van inventory holds ${inventory}`,
+          );
+      }
+      if (!problems.length) continue;
+      issues.push({
+        entity: 'vanDailyStock',
+        id: `${line.workSessionId}${DAY_STOCK_ID_SEPARATOR}${line.productId}`,
+        createdAt: line.createdAt,
+        employeeId: line.employeeId,
+        summary: `Day stock · ${line.vanId} · ${line.productId} · session ${line.workSessionId}`,
+        waiting: false,
+        problems,
+        repairable: false,
+      });
     }
     return issues;
   }
@@ -438,12 +563,22 @@ export class OfflineIntegrityService {
     note?: string,
   ) {
     const entity = this.assertEntity(entityName);
-    const record = await this.col(entity).findOne({
-      [ENTITY_ID_FIELDS[entity]]: id,
-    });
-    if (!record)
-      throw new NotFoundException(`${label(entity)} ${id} not found`);
-    const [issue] = await this.checkEntity(entity, undefined, id);
+    let issue: IntegrityIssue | undefined;
+    if (entity === 'vanDailyStock' && id.includes(DAY_STOCK_ID_SEPARATOR)) {
+      const [workSessionId, productId] = id.split(DAY_STOCK_ID_SEPARATOR);
+      const exists = await this.connection
+        .collection('van_daily_stock')
+        .findOne({ workSessionId, productId, isDeleted: { $ne: true } });
+      if (!exists) throw new NotFoundException(`Day stock ${id} not found`);
+      issue = (await this.dayStockIssues()).find((found) => found.id === id);
+    } else {
+      const record = await this.col(entity).findOne({
+        [ENTITY_ID_FIELDS[entity]]: id,
+      });
+      if (!record)
+        throw new NotFoundException(`${label(entity)} ${id} not found`);
+      [issue] = await this.checkEntity(entity, undefined, id);
+    }
     const review = {
       reviewId: IdGenerator.generate('OIR', 10),
       entity,

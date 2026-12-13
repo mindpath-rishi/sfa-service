@@ -48,6 +48,7 @@ import { RequestContextStore } from 'src/core/context/request-context';
 import { OracleRepository } from 'src/core/database/oracle/oracle.repository';
 import { WorkSessionStatus } from 'src/shared/enums/work-session.enums';
 import { WorkSessionService } from '../work-session/work-session.service';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup> {
@@ -1086,12 +1087,12 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
       filter.date = {};
       if (startDate) {
         const from = new Date(startDate);
-        from.setHours(0, 0, 0, 0);
+        from.setTime(startOfBusinessDay(from).getTime());
         (filter.date as any).$gte = from;
       }
       if (endDate) {
         const to = new Date(endDate);
-        to.setHours(23, 59, 59, 999);
+        to.setTime(endOfBusinessDay(to).getTime());
         (filter.date as any).$lte = to;
       }
     }
@@ -1841,7 +1842,8 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
 
         referenceNo: topup.vanInventoryTopupId,
         remark: 'Van Inventory Topup Accepted',
-        transactionDate: topup.date || new Date(),
+        // The stock enters the van when accepted, not when it was requested.
+        transactionDate: new Date(),
         status: InventoryTransactionStatus.POSTED,
       }));
 
@@ -1851,8 +1853,20 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
       });
     }
 
-    const stockDate = new Date(topup.date || new Date());
-    stockDate.setHours(0, 0, 0, 0);
+    // The stock belongs to the day it is accepted in. It used to take the
+    // top-up's own date: a top-up of 12 Dec accepted on 13 Dec went to a
+    // 12 Dec row of the 13 Dec session, which the day summary never reads
+    // (closing showed -1 for stock the van had). Use the date of the session's
+    // own day stock rows; without any, today.
+    const sessionRow = workSessionId
+      ? await this.vanDailyStockService.findOneWithSelect(
+          { workSessionId, vanId: topup.vanId },
+          { date: 1 },
+          { session },
+        )
+      : null;
+    const stockDate = new Date((sessionRow as any)?.date ?? new Date());
+    if (!sessionRow) stockDate.setTime(startOfBusinessDay(stockDate).getTime());
 
     // const dailyStockUpdates = items
     //   .filter((item) => Number(item.approvedQty || 0) > 0)
@@ -1924,12 +1938,14 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
         const approvedPieces = Number(item.approvedPieceQty || 0);
 
         return {
-          filter: {
-            date: stockDate,
-            vanId: topup.vanId,
-            productId: item.productId,
-            workSessionId,
-          },
+          filter: workSessionId
+            ? { vanId: topup.vanId, productId: item.productId, workSessionId }
+            : {
+                date: stockDate,
+                vanId: topup.vanId,
+                productId: item.productId,
+                workSessionId,
+              },
           update: {
             $set: {
               employeeId: topup.employeeId,

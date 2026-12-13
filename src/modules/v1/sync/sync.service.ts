@@ -19,6 +19,7 @@ import {
   filterBatch,
   POINTS_COLLECTION,
 } from '../live-location/location-points.store';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 export const COLLECTIONS = {
   customers: 'customer_master',
@@ -591,9 +592,9 @@ export class SyncService implements OnModuleInit {
     if (Number.isNaN(transactionDate.getTime()))
       throw new Error('Offline sale transaction has an invalid date');
     const dayStart = new Date(transactionDate);
-    dayStart.setHours(0, 0, 0, 0);
+    dayStart.setTime(startOfBusinessDay(dayStart).getTime());
     const dayEnd = new Date(transactionDate);
-    dayEnd.setHours(23, 59, 59, 999);
+    dayEnd.setTime(endOfBusinessDay(dayEnd).getTime());
 
     const dailyStock = this.connection.collection('van_daily_stock');
 
@@ -604,16 +605,21 @@ export class SyncService implements OnModuleInit {
      * Legacy offline transactions may not have workSessionId, so the fallback
      * still uses product + van + date.
      */
-    const dailyStockFilter: Record<string, unknown> = {
-      productId,
-      vanId,
-      date: { $gte: dayStart, $lte: dayEnd },
-      appliedOfflineTransactionIds: { $ne: transactionId },
-    };
-
-    if (workSessionId) {
-      dailyStockFilter.workSessionId = workSessionId;
-    }
+    // Session alone when known: a sale after midnight still belongs to the
+    // session's rows (their date is the day the session started).
+    const dailyStockFilter: Record<string, unknown> = workSessionId
+      ? {
+          productId,
+          vanId,
+          workSessionId,
+          appliedOfflineTransactionIds: { $ne: transactionId },
+        }
+      : {
+          productId,
+          vanId,
+          date: { $gte: dayStart, $lte: dayEnd },
+          appliedOfflineTransactionIds: { $ne: transactionId },
+        };
 
     const dailyResult = await dailyStock.updateOne(dailyStockFilter, {
       $inc: { outQty: quantity, closingQty: -quantity },
@@ -624,12 +630,7 @@ export class SyncService implements OnModuleInit {
     if (!dailyResult.matchedCount) {
       const existingDailyStock = await dailyStock.findOne(
         workSessionId
-          ? {
-              productId,
-              vanId,
-              workSessionId,
-              date: { $gte: dayStart, $lte: dayEnd },
-            }
+          ? { productId, vanId, workSessionId }
           : { productId, vanId, date: { $gte: dayStart, $lte: dayEnd } },
       );
 
@@ -1325,7 +1326,7 @@ export class SyncService implements OnModuleInit {
     );
     const threeMonthsAgo = new Date();
     threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-    threeMonthsAgo.setHours(0, 0, 0, 0);
+    threeMonthsAgo.setTime(startOfBusinessDay(threeMonthsAgo).getTime());
     const sales = await this.connection
       .collection('sales')
       .find({
@@ -1458,10 +1459,10 @@ export class SyncService implements OnModuleInit {
 
   private lastThreeMonthsRange() {
     const end = new Date();
-    end.setHours(23, 59, 59, 999);
+    end.setTime(endOfBusinessDay(end).getTime());
     const start = new Date(end);
     start.setMonth(start.getMonth() - 3);
-    start.setHours(0, 0, 0, 0);
+    start.setTime(startOfBusinessDay(start).getTime());
     return { start, end };
   }
 

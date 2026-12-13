@@ -28,6 +28,7 @@ import { CreateLeaveDto } from './dto/create-leave.dto';
 import { UpdateLeaveDto } from './dto/update-leave.dto';
 import { LeaveQueryDto } from './dto/leave-query.dto';
 import { IdGenerator } from 'src/shared/utils/id-generator.utils';
+import { startOfBusinessDay, endOfBusinessDay } from 'src/core/config/timezone';
 
 @Injectable()
 export class LeaveService extends MongoRepository<Leave> {
@@ -43,8 +44,8 @@ export class LeaveService extends MongoRepository<Leave> {
   async create(payload: CreateLeaveDto) {
     try {
       return await this.withTransaction(async (session) => {
-        const todayStart = new Date(new Date().setHours(0, 0, 0, 0));
-        const todayEnd = new Date(new Date().setHours(23, 59, 59, 999));
+        const todayStart = startOfBusinessDay();
+        const todayEnd = endOfBusinessDay();
 
         const hasTodayWork = await this.activityModel
           .findOne(

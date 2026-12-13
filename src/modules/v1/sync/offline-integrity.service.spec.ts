@@ -25,6 +25,7 @@ const matches = (doc: Doc, filter: Doc): boolean =>
     ) {
       return Object.entries(cond).every(([op, arg]: [string, any]) => {
         if (op === '$in') return values.some((v) => arg.includes(v));
+        if (op === '$nin') return !values.some((v) => arg.includes(v));
         if (op === '$ne') return !values.some((v) => v === arg);
         if (op === '$gte') return values.some((v: any) => v >= arg);
         if (op === '$gt') return values.some((v: any) => v > arg);
@@ -42,6 +43,7 @@ const fakeDb = (data: Record<string, Doc[]>) => ({
         let rows = docs.filter((d) => matches(d, filter));
         const cursor = {
           sort: () => cursor,
+          project: () => cursor,
           skip: (n: number) => ((rows = rows.slice(n)), cursor),
           limit: (n: number) => ((rows = rows.slice(0, n)), cursor),
           toArray: () => Promise.resolve(rows),
@@ -260,5 +262,60 @@ describe('OfflineIntegrityService', () => {
       limit: 50,
     });
     expect(issues).toHaveLength(0);
+  });
+
+  it('day stock: split rows, closing below zero, mismatch with the van', async () => {
+    const stockData: Record<string, Doc[]> = {
+      work_sessions: [{ workSessionId: 'W9', status: 'ACTIVE' }],
+      // Today's case: a top-up accepted a day late opened a second row.
+      van_daily_stock: [
+        {
+          workSessionId: 'W9',
+          vanId: 'V1',
+          productId: '38516',
+          closingQty: -1,
+          createdAt: old,
+        },
+        {
+          workSessionId: 'W9',
+          vanId: 'V1',
+          productId: '38516',
+          closingQty: 1,
+          createdAt: old,
+        },
+        {
+          workSessionId: 'W9',
+          vanId: 'V1',
+          productId: '44143',
+          closingQty: -1,
+          createdAt: old,
+        },
+        {
+          workSessionId: 'W9',
+          vanId: 'V1',
+          productId: '26942',
+          closingQty: 0,
+          createdAt: old,
+        },
+      ],
+      inventories: [
+        { vanId: 'V1', productId: '38516', quantity: 0 },
+        { vanId: 'V1', productId: '44143', quantity: 0 },
+      ],
+    };
+    const service = new OfflineIntegrityService(
+      fakeDb(stockData) as any,
+      {} as SyncService,
+    );
+    const issues = await service.dayStockIssues();
+    const byId = new Map(issues.map((issue) => [issue.id, issue.problems]));
+    expect([...byId.keys()].sort()).toEqual(['W9~38516', 'W9~44143']);
+    expect(byId.get('W9~38516')).toEqual([
+      expect.stringContaining('2 day stock rows'),
+    ]);
+    expect(byId.get('W9~44143')).toEqual([
+      expect.stringContaining('Closing stock is -1'),
+      expect.stringContaining('van inventory holds 0'),
+    ]);
   });
 });
