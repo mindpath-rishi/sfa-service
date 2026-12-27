@@ -4,13 +4,16 @@
  * - ExpenseRate      : Named Per Day Values (admin-managed). Employees are mapped
  *                      to one via Employee.expenseRateId; unmapped employees use
  *                      the rate flagged isDefault.
- * - WithdrawalCharge : Withdrawal charge slabs (percentage of base amount), looked up by base amount
+ * - WithdrawalCharge : Withdrawal charge slabs (percentage of base amount or a fixed amount), looked up by base amount
  *                      (Payable days × Per Day Value)
  */
 
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
-import { ExpenseOption } from 'src/shared/enums/expense.enums';
+import {
+  ExpenseOption,
+  WithdrawalChargeType,
+} from 'src/shared/enums/expense.enums';
 
 export type ExpenseRateDocument = HydratedDocument<ExpenseRate>;
 
@@ -53,9 +56,21 @@ export class WithdrawalCharge {
   @Prop({ required: true, type: Number, min: 0 })
   maxAmount!: number;
 
-  // Charge as a percentage of the base amount (e.g. 2.5 = 2.5%)
-  @Prop({ required: true, type: Number, min: 0, max: 100 })
+  // Slabs saved before fixed charges existed have no type: they are PERCENT
+  @Prop({
+    type: String,
+    enum: WithdrawalChargeType,
+    default: WithdrawalChargeType.PERCENT,
+  })
+  chargeType!: WithdrawalChargeType;
+
+  // PERCENT: percentage of the base amount (e.g. 2.5 = 2.5%)
+  @Prop({ type: Number, min: 0, max: 100, default: 0 })
   chargePercent!: number;
+
+  // FIXED: amount added as is
+  @Prop({ type: Number, min: 0, default: 0 })
+  chargeAmount!: number;
 }
 
 export const WithdrawalChargeSchema =

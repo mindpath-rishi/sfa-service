@@ -14,10 +14,15 @@ import {
   MaxLength,
   Max,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { PaginationDto } from 'src/shared/dto/pagination.dto';
-import { ExpenseOption, ExpenseStatus } from 'src/shared/enums/expense.enums';
+import {
+  ExpenseOption,
+  ExpenseStatus,
+  WithdrawalChargeType,
+} from 'src/shared/enums/expense.enums';
 
 /** One expense cycle = Monday → Saturday, identified by its Monday */
 const CYCLE_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -193,15 +198,41 @@ export class WithdrawalChargeItemDto {
   @Min(0)
   maxAmount!: number;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
+    enum: WithdrawalChargeType,
+    default: WithdrawalChargeType.PERCENT,
+  })
+  @IsOptional()
+  @IsEnum(WithdrawalChargeType)
+  chargeType?: WithdrawalChargeType;
+
+  @ApiPropertyOptional({
     type: Number,
     example: 2.5,
-    description: 'Charge as a percentage of the base amount (0-100)',
+    description:
+      'PERCENT (required): charge as a percentage of the base amount (0-100)',
   })
+  @ValidateIf(
+    (slab: WithdrawalChargeItemDto) =>
+      slab.chargeType !== WithdrawalChargeType.FIXED,
+  )
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(100)
-  chargePercent!: number;
+  chargePercent?: number;
+
+  @ApiPropertyOptional({
+    type: Number,
+    example: 15,
+    description: 'FIXED (required): charge amount added as is',
+  })
+  @ValidateIf(
+    (slab: WithdrawalChargeItemDto) =>
+      slab.chargeType === WithdrawalChargeType.FIXED,
+  )
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  chargeAmount?: number;
 }
 
 export class ReplaceWithdrawalChargesDto {

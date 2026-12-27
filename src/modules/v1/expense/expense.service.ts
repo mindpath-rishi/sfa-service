@@ -50,6 +50,7 @@ import {
   EXPENSE_OPTION_BY_TAG,
   ExpenseStatus,
   ExpenseTag,
+  WithdrawalChargeType,
 } from 'src/shared/enums/expense.enums';
 import { IdGenerator } from 'src/shared/utils/id-generator.utils';
 
@@ -1066,10 +1067,22 @@ export class ExpenseService
     if (dto.slabs.some((s) => s.minAmount > s.maxAmount)) {
       throw new BadRequestException(EXPENSE.INVALID_SLAB);
     }
+    // Keep only the value the slab's type uses
+    const slabs = dto.slabs.map(
+      ({ minAmount, maxAmount, chargeType, chargePercent, chargeAmount }) =>
+        chargeType === WithdrawalChargeType.FIXED
+          ? { minAmount, maxAmount, chargeType, chargeAmount }
+          : {
+              minAmount,
+              maxAmount,
+              chargeType: WithdrawalChargeType.PERCENT,
+              chargePercent,
+            },
+    );
 
     await this.withTransaction(async (session) => {
       await this.chargeModel.deleteMany({}, { session });
-      await this.chargeModel.insertMany(dto.slabs, { session });
+      await this.chargeModel.insertMany(slabs, { session });
     });
 
     const { data } = await this.getWithdrawalCharges();
@@ -1136,11 +1149,8 @@ export class ExpenseService
 
     const perDayValue = Number(rate.perDayValue);
     const baseAmount = round2(payableDays * perDayValue);
-    const withdrawalChargePercent =
-      await this.lookupWithdrawalChargePercent(baseAmount);
-    const withdrawalCharges = round2(
-      (baseAmount * withdrawalChargePercent) / 100,
-    );
+    const { withdrawalChargeType, withdrawalChargePercent, withdrawalCharges } =
+      await this.resolveWithdrawalCharge(baseAmount);
     const totalAmount = round2(baseAmount + withdrawalCharges);
 
     const { routeIds, remarks } = await this.resolveRouteRemarks(
@@ -1169,6 +1179,7 @@ export class ExpenseService
       previousExpenseId,
       payableDays,
       perDayValue,
+      withdrawalChargeType,
       withdrawalChargePercent,
       withdrawalCharges,
       totalAmount,
@@ -1328,9 +1339,14 @@ export class ExpenseService
     return new Set([...sessionDays, ...retailingDays, ...appActivityDays]);
   }
 
-  /** Percentage of the slab whose range contains the base amount (0 if none). */
-  private async lookupWithdrawalChargePercent(baseAmount: number) {
-    if (baseAmount <= 0) return 0;
+  /** Charge of the slab whose range contains the base amount (0 if none). */
+  private async resolveWithdrawalCharge(baseAmount: number) {
+    const none = {
+      withdrawalChargeType: undefined,
+      withdrawalChargePercent: 0,
+      withdrawalCharges: 0,
+    };
+    if (baseAmount <= 0) return none;
     const slab = await this.chargeModel
       .findOne({
         minAmount: { $lte: baseAmount },
@@ -1338,7 +1354,20 @@ export class ExpenseService
       })
       .sort({ minAmount: -1 })
       .lean<WithdrawalCharge>();
-    return slab ? Number(slab.chargePercent) : 0;
+    if (!slab) return none;
+    if (slab.chargeType === WithdrawalChargeType.FIXED) {
+      return {
+        withdrawalChargeType: WithdrawalChargeType.FIXED,
+        withdrawalChargePercent: 0,
+        withdrawalCharges: round2(Number(slab.chargeAmount ?? 0)),
+      };
+    }
+    const percent = Number(slab.chargePercent ?? 0);
+    return {
+      withdrawalChargeType: WithdrawalChargeType.PERCENT,
+      withdrawalChargePercent: percent,
+      withdrawalCharges: round2((baseAmount * percent) / 100),
+    };
   }
 
   /** Remarks = routes worked (day-start route sessions) in the range, in order worked */

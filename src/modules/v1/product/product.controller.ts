@@ -49,7 +49,10 @@ import {
 
 import { Permissions } from 'src/core/decorators/permission.decorator';
 
-import { ProductQueryDto } from './dto/product-query.dto';
+import {
+  ProductPriceExportQueryDto,
+  ProductQueryDto,
+} from './dto/product-query.dto';
 import { PRODUCT } from './product.constants';
 import { ProductUpdateDto } from './dto/update-product.dto';
 import { ProductCreateDto } from './dto/create-product.dto';
@@ -162,6 +165,24 @@ export class ProductController {
   @ApiOperation({ summary: 'Export products' })
   async exportProducts(@Query() query: ProductQueryDto, @Res() res: Response) {
     const file = await this.productService.exportProducts(query);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.fileName}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Permissions('PRICE_VIEW')
+  @BackOfficeOnly()
+  @Get('price-export')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Export current prices, province or product wise' })
+  async exportPrices(
+    @Query() query: ProductPriceExportQueryDto,
+    @Res() res: Response,
+  ) {
+    const file = await this.productService.exportPrices(query);
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader(
       'Content-Disposition',

@@ -16,6 +16,10 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsOptional, IsString, IsEnum, IsIn } from 'class-validator';
 import { ProductStatus } from 'src/shared/enums/product.enums';
 import { PaginationDto } from 'src/shared/dto/pagination.dto';
+import {
+  PRICE_EXPORT_LAYOUTS,
+  type PriceExportLayout,
+} from '../product-price-export';
 
 export class ProductQueryDto extends PaginationDto {
   /**
@@ -201,4 +205,17 @@ export class ProductQueryDto extends PaginationDto {
   @IsOptional()
   @IsString()
   columns?: string;
+}
+
+/** Same filters as the product list, plus how the prices are laid out */
+export class ProductPriceExportQueryDto extends ProductQueryDto {
+  @ApiPropertyOptional({
+    enum: PRICE_EXPORT_LAYOUTS,
+    default: 'province',
+    description:
+      'province: one column per price region; product: one row per product and region',
+  })
+  @IsOptional()
+  @IsIn(PRICE_EXPORT_LAYOUTS)
+  layout?: PriceExportLayout;
 }

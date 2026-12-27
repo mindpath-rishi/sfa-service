@@ -8,7 +8,11 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import { RequestContextStore } from 'src/core/context/request-context';
-import { ExpenseOption, ExpenseStatus } from 'src/shared/enums/expense.enums';
+import {
+  ExpenseOption,
+  ExpenseStatus,
+  WithdrawalChargeType,
+} from 'src/shared/enums/expense.enums';
 
 import { ExpenseService } from './expense.service';
 import { EXPENSE } from './expense.constants';
@@ -92,7 +96,13 @@ describe('ExpenseService', () => {
     expenseTag?: string;
   };
   let rates: RateRow[];
-  let slabs: { minAmount: number; maxAmount: number; chargePercent: number }[];
+  let slabs: {
+    minAmount: number;
+    maxAmount: number;
+    chargeType?: string;
+    chargePercent?: number;
+    chargeAmount?: number;
+  }[];
   let sessions: { userId: string; dayStartTime: Date; dayEndTime?: Date }[];
   let appDays: { userId: string; firstActiveAt: Date; lastActiveAt: Date }[];
   let activities: {
@@ -859,6 +869,22 @@ describe('ExpenseService', () => {
       expect(data.totalAmount).toBe(510);
     });
 
+    it('adds a fixed charge as is, whatever the base amount', async () => {
+      slabs = [
+        {
+          minAmount: 1,
+          maxAmount: 1000,
+          chargeType: 'FIXED',
+          chargeAmount: 20,
+        },
+      ];
+      const { data } = await run(() => service.preview());
+      expect(data.withdrawalChargeType).toBe('FIXED');
+      expect(data.withdrawalChargePercent).toBe(0);
+      expect(data.withdrawalCharges).toBe(20);
+      expect(data.totalAmount).toBe(620);
+    });
+
     it('charges nothing when no slab matches', async () => {
       rates[0].perDayValue = 10_000;
       const { data } = await run(() => service.preview());
@@ -1482,9 +1508,35 @@ describe('ExpenseService', () => {
       const next = [{ minAmount: 0, maxAmount: 100, chargePercent: 5 }];
       await service.replaceWithdrawalCharges({ slabs: next });
       expect(chargeModel.deleteMany).toHaveBeenCalled();
-      expect(chargeModel.insertMany).toHaveBeenCalledWith(next, {
-        session: {},
+      expect(chargeModel.insertMany).toHaveBeenCalledWith(
+        [{ ...next[0], chargeType: 'PERCENT' }],
+        { session: {} },
+      );
+    });
+
+    it('stores only the amount for a fixed slab', async () => {
+      await service.replaceWithdrawalCharges({
+        slabs: [
+          {
+            minAmount: 0,
+            maxAmount: 100,
+            chargeType: WithdrawalChargeType.FIXED,
+            chargePercent: 5,
+            chargeAmount: 20,
+          },
+        ],
       });
+      expect(chargeModel.insertMany).toHaveBeenCalledWith(
+        [
+          {
+            minAmount: 0,
+            maxAmount: 100,
+            chargeType: 'FIXED',
+            chargeAmount: 20,
+          },
+        ],
+        { session: {} },
+      );
     });
 
     it('rejects a slab with min > max', async () => {
@@ -1547,6 +1599,25 @@ describe('Expense DTO validation', () => {
         expenseRateId: 'R',
       }),
     ).toEqual(['employeeIds']);
+  });
+
+  it('ReplaceWithdrawalChargesDto needs the value of the chosen type', async () => {
+    const slab = { minAmount: 0, maxAmount: 10 };
+    const check = (extra: object) =>
+      errors(ReplaceWithdrawalChargesDto, { slabs: [{ ...slab, ...extra }] });
+    expect(await check({ chargeType: 'FIXED', chargeAmount: 150 })).toEqual([]);
+    expect(await check({ chargeType: 'FIXED', chargePercent: 5 })).toEqual([
+      'slabs',
+    ]);
+    expect(await check({ chargeType: 'FIXED', chargeAmount: -1 })).toEqual([
+      'slabs',
+    ]);
+    expect(await check({ chargeType: 'PERCENT', chargeAmount: 5 })).toEqual([
+      'slabs',
+    ]);
+    expect(await check({ chargeType: 'OTHER', chargePercent: 5 })).toEqual([
+      'slabs',
+    ]);
   });
 
   it('ReplaceWithdrawalChargesDto rejects negative amounts', async () => {

@@ -19,6 +19,14 @@ export const EXPENSE_OPTION_BY_TAG: Record<ExpenseTag, ExpenseOption> = {
   [ExpenseTag.LOCAL]: ExpenseOption.DAILY_EXPENSE,
 };
 
+/** How a withdrawal charge slab is applied */
+export enum WithdrawalChargeType {
+  /** chargePercent % of the base amount */
+  PERCENT = 'PERCENT',
+  /** chargeAmount, whatever the base amount */
+  FIXED = 'FIXED',
+}
+
 export enum ExpenseStatus {
   PENDING = 'PENDING',
   APPROVED = 'APPROVED',

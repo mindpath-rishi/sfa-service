@@ -37,7 +37,11 @@ import {
   ProductSchema,
 } from 'src/core/database/mongo/schema/product.schema';
 
-import { ProductQueryDto } from './dto/product-query.dto';
+import {
+  ProductPriceExportQueryDto,
+  ProductQueryDto,
+} from './dto/product-query.dto';
+import { buildPriceSheets, type ExportPrice } from './product-price-export';
 import { PRODUCT } from './product.constants';
 import { ProductCreateDto } from './dto/create-product.dto';
 import { ProductUpdateDto } from './dto/update-product.dto';
@@ -669,7 +673,8 @@ export class ProductService extends MongoRepository<Product> {
     };
   }
 
-  async exportProducts(query: ProductQueryDto) {
+  /** Product list filters, shared by the listing and price exports */
+  private buildExportFilter(query: ProductQueryDto) {
     const filter: Record<string, any> = {};
     const selectedCategoryIds =
       query.categoryIds?.split(',').filter(Boolean) ?? [];
@@ -702,7 +707,56 @@ export class ProductService extends MongoRepository<Product> {
         ...(query.maxPrice ? { $lte: Number(query.maxPrice) } : {}),
       };
     }
+    return filter;
+  }
 
+  /** Current prices as Excel, one column per province or one row per price */
+  async exportPrices(query: ProductPriceExportQueryDto) {
+    const layout = query.layout ?? 'province';
+    const products: any[] = await this.findLean(this.buildExportFilter(query));
+    // Same rule as the product list: latest price already in effect
+    const prices = await this.model.db
+      .collection('price_master')
+      .aggregate<ExportPrice>(
+        [
+          {
+            $match: {
+              productId: { $in: products.map((product) => product.productId) },
+              effectiveDate: { $lte: new Date() },
+              isDeleted: false,
+            },
+          },
+          { $sort: { effectiveDate: -1, createdAt: -1 } },
+          {
+            $group: {
+              _id: { productId: '$productId', categoryCode: '$categoryCode' },
+              price: { $first: '$$ROOT' },
+            },
+          },
+          { $replaceRoot: { newRoot: '$price' } },
+        ],
+        { allowDiskUse: true },
+      )
+      .toArray();
+
+    const workbook = XLSX.utils.book_new();
+    for (const { name, rows } of buildPriceSheets(products, prices, layout)) {
+      const sheet = XLSX.utils.aoa_to_sheet(rows);
+      sheet['!cols'] = rows[0].map((_, index) => ({
+        wch: index === 0 ? 42 : 20,
+      }));
+      XLSX.utils.book_append_sheet(workbook, sheet, name);
+    }
+    return {
+      buffer: XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }),
+      fileName: `${layout}-wise-prices.xlsx`,
+      mimeType:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+  }
+
+  async exportProducts(query: ProductQueryDto) {
+    const filter = this.buildExportFilter(query);
     const [products, categories] = await Promise.all([
       this.findLean(filter, { sort: { createdAt: -1 } }),
       this.productCategoryModel.find({ isDeleted: false }).lean(),
