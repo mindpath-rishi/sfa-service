@@ -1067,6 +1067,17 @@ export class ExpenseService
     if (dto.slabs.some((s) => s.minAmount > s.maxAmount)) {
       throw new BadRequestException(EXPENSE.INVALID_SLAB);
     }
+    // Both ends are inclusive, so an amount must belong to one range only
+    const sorted = [...dto.slabs].sort((a, b) => a.minAmount - b.minAmount);
+    const clash = sorted.findIndex(
+      (slab, i) => i > 0 && slab.minAmount <= sorted[i - 1].maxAmount,
+    );
+    if (clash > 0) {
+      const [a, b] = [sorted[clash - 1], sorted[clash]];
+      throw new BadRequestException(
+        `${EXPENSE.OVERLAPPING_SLAB}: ${a.minAmount}-${a.maxAmount} and ${b.minAmount}-${b.maxAmount}`,
+      );
+    }
     // Keep only the value the slab's type uses
     const slabs = dto.slabs.map(
       ({ minAmount, maxAmount, chargeType, chargePercent, chargeAmount }) =>

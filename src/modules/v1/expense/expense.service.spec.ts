@@ -1547,6 +1547,32 @@ describe('ExpenseService', () => {
       ).rejects.toThrow(EXPENSE.INVALID_SLAB);
       expect(chargeModel.deleteMany).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['containing another', [1, 500], [1, 20000]],
+      ['identical', [1, 500], [1, 500]],
+      ['sharing an end', [500, 1000], [1, 500]],
+    ])('rejects a range %s', async (_, first, second) => {
+      const slabs = [first, second].map(([minAmount, maxAmount]) => ({
+        minAmount,
+        maxAmount,
+        chargePercent: 5,
+      }));
+      await expect(service.replaceWithdrawalCharges({ slabs })).rejects.toThrow(
+        EXPENSE.OVERLAPPING_SLAB,
+      );
+      expect(chargeModel.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('accepts ranges that follow each other, in any order', async () => {
+      await service.replaceWithdrawalCharges({
+        slabs: [
+          { minAmount: 500.01, maxAmount: 20000, chargePercent: 3 },
+          { minAmount: 1, maxAmount: 500, chargePercent: 2 },
+        ],
+      });
+      expect(chargeModel.insertMany).toHaveBeenCalled();
+    });
   });
 });
 

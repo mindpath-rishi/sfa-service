@@ -38,5 +38,6 @@ export const EXPENSE = {
   CHARGES_FETCHED: 'Withdrawal charges fetched successfully',
   CHARGES_UPDATED: 'Withdrawal charges updated successfully',
   INVALID_SLAB: 'Withdrawal charge slab minAmount must be <= maxAmount',
+  OVERLAPPING_SLAB: 'Withdrawal charge ranges must not overlap',
   ERP_FETCHED: 'ERP expense export fetched successfully',
 };
