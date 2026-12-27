@@ -1,4 +1,4 @@
-import { DayRouteService } from './day-route.service';
+import { DayRouteService, settleStops } from './day-route.service';
 import { DEFAULT_TRACKING_SETTINGS } from './tracking-settings.service';
 
 /** A stop lasts from arrival until the user leaves, even with few saved points. */
@@ -53,5 +53,39 @@ describe('DayRouteService stops', () => {
       at(300, 22.705),
     ]);
     expect(stops).toHaveLength(0);
+  });
+});
+
+describe('settleStops', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 27, 9, minute));
+  const stop = {
+    latitude: -15.4,
+    longitude: 28.3,
+    start: at(10).toISOString(),
+    end: at(30).toISOString(),
+    durationMinutes: 20,
+  };
+  const point = (minute: number, latitude: number) => ({
+    latitude,
+    longitude: 28.3,
+    capturedAt: at(minute),
+  });
+
+  it('puts wander during the stop on its place and keeps real movement', () => {
+    const settled = settleStops(
+      [
+        point(5, -15.41),
+        point(10, -15.4001),
+        point(15, -15.4015), // 165 m spike
+        point(29, -15.4004),
+        point(30, -15.402), // first fix after leaving
+      ],
+      [stop],
+      75,
+    );
+    expect(settled.map((p) => p.latitude)).toEqual([
+      -15.41, -15.4, -15.4, -15.4, -15.402,
+    ]);
+    expect(settled[2].capturedAt).toEqual(at(15));
   });
 });

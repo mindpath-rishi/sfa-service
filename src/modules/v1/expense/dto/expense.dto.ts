@@ -6,15 +6,14 @@ import {
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
-  Max,
   Min,
-  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { PaginationDto } from 'src/shared/dto/pagination.dto';
@@ -198,41 +197,19 @@ export class WithdrawalChargeItemDto {
   @Min(0)
   maxAmount!: number;
 
-  @ApiPropertyOptional({
-    enum: WithdrawalChargeType,
-    default: WithdrawalChargeType.PERCENT,
-  })
+  @ApiPropertyOptional({ enum: [WithdrawalChargeType.FIXED] })
   @IsOptional()
-  @IsEnum(WithdrawalChargeType)
-  chargeType?: WithdrawalChargeType;
+  @IsIn([WithdrawalChargeType.FIXED])
+  chargeType?: WithdrawalChargeType.FIXED;
 
-  @ApiPropertyOptional({
-    type: Number,
-    example: 2.5,
-    description:
-      'PERCENT (required): charge as a percentage of the base amount (0-100)',
-  })
-  @ValidateIf(
-    (slab: WithdrawalChargeItemDto) =>
-      slab.chargeType !== WithdrawalChargeType.FIXED,
-  )
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  @Max(100)
-  chargePercent?: number;
-
-  @ApiPropertyOptional({
+  @ApiProperty({
     type: Number,
     example: 15,
-    description: 'FIXED (required): charge amount added as is',
+    description: 'Amount added as is',
   })
-  @ValidateIf(
-    (slab: WithdrawalChargeItemDto) =>
-      slab.chargeType === WithdrawalChargeType.FIXED,
-  )
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
-  chargeAmount?: number;
+  chargeAmount!: number;
 }
 
 export class ReplaceWithdrawalChargesDto {

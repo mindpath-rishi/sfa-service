@@ -253,6 +253,7 @@ export function removeFluctuations<T extends Fix>(fixes: T[]): T[] {
       if (!isSpike(last, s, point)) {
         out.push(s);
         last = s;
+        holdSamples = []; // fixes held at the previous place
       }
     }
     const verdict = classifyFix(last, point);
@@ -317,3 +318,55 @@ export function removeExcursions<T extends Fix>(fixes: T[]): T[] {
   }
   return out;
 }
+
+/** A jump away and back lasting at most this long can be a fluctuation... */
+export const HOP_MAX_MS = 10 * 60_000;
+/** ...when it stays within this distance. */
+export const HOP_MAX_METERS = 500;
+const PARKED_SILENCE_MS = 2 * 60_000;
+
+/**
+ * Removes longer runs of bad fixes: the phone jumps in one step to another
+ * place (e.g. a wrong Wi-Fi / cell position), may report several fixes there,
+ * and jumps back in one step, never reporting movement. A real walk or drive
+ * leaves fixes on the way, or reports speed, and is kept.
+ */
+export function removeHops<T extends Fix>(fixes: T[]): T[] {
+  if (!FLUCTUATION.ENABLED || fixes.length < 3) return fixes;
+  const out: T[] = [];
+  let i = 0;
+  while (i < fixes.length) {
+    const home = fixes[i];
+    out.push(home);
+    const before = fixes[i - 1];
+    const first = fixes[i + 1];
+    // Only a parked phone: seen here before, or silent here for a while
+    const parked =
+      first != null &&
+      (first.t - home.t >= PARKED_SILENCE_MS ||
+        (before != null &&
+          fixDistance(before, home) <= EXCURSION_RETURN_METERS));
+    let returnAt = -1;
+    for (let j = i + 1; parked && j < fixes.length; j += 1) {
+      const fix = fixes[j];
+      if (fix.t - first.t > HOP_MAX_MS) break;
+      const meters = fixDistance(home, fix);
+      if (j > i + 1 && meters <= EXCURSION_RETURN_METERS) {
+        returnAt = j;
+        break;
+      }
+      const jumped =
+        meters >=
+        Math.max(FLUCTUATION.SPIKE_MIN_METERS, noiseRadius(home, fix));
+      if (!jumped || meters > HOP_MAX_METERS || reportsMoving(fix)) break;
+      // The wrong position is one place; a walk moves on
+      if (fixDistance(first, fix) > noiseRadius(first, fix)) break;
+    }
+    i = returnAt > 0 ? returnAt : i + 1;
+  }
+  return out;
+}
+
+/** Every filter for a stored trail: what is left are real positions. */
+export const cleanTrail = <T extends Fix>(fixes: T[]): T[] =>
+  removeHops(removeExcursions(removeFluctuations(fixes)));

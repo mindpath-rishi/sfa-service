@@ -14,6 +14,20 @@ import {
   AppActivityDay,
   AppActivityDaySchema,
 } from 'src/core/database/mongo/schema/app-activity-day.schema';
+import {
+  AppAliveDay,
+  AppAliveDaySchema,
+} from 'src/core/database/mongo/schema/app-alive-day.schema';
+import { dayBounds } from '../live-location/day-route.service';
+import {
+  logIntervals,
+  markAppAlive,
+  slotIntervals,
+  totalMinutes,
+  uncovered,
+  workWindows,
+  type Interval,
+} from '../live-location/app-alive';
 import { DeviceHeartbeatDto } from './dto/device-heartbeat.dto';
 
 const REPORT_TIMEZONE = BUSINESS_TIMEZONE;
@@ -52,9 +66,10 @@ export class DeviceStatusService {
   private readonly statusModel: Model<any>;
   private readonly offlineModel: Model<any>;
   private readonly activityDayModel: Model<any>;
+  private readonly aliveModel: Model<AppAliveDay>;
 
   constructor(
-    mongo: MongoService,
+    private readonly mongo: MongoService,
     private readonly trackingSettings: TrackingSettingsService,
   ) {
     this.statusModel = mongo.getModel(DeviceStatus.name, DeviceStatusSchema);
@@ -63,6 +78,7 @@ export class DeviceStatusService {
       AppActivityDay.name,
       AppActivityDaySchema,
     );
+    this.aliveModel = mongo.getModel(AppAliveDay.name, AppAliveDaySchema);
   }
 
   async heartbeat(dto: DeviceHeartbeatDto) {
@@ -72,13 +88,12 @@ export class DeviceStatusService {
       throw new BadRequestException('Authenticated user is required');
 
     const now = new Date();
-    const today = dayKey(now);
 
-    // Store offline periods (idempotent on userId + offlineFrom).
-    let offlineMinutesAdded = 0;
+    void markAppAlive(this.aliveModel, userId, [now.getTime()]);
+
+    // Store no-internet periods (idempotent on userId + offlineFrom).
     let lastOfflineAt: Date | undefined;
-    // All periods in one unordered bulk upsert (was one round trip each);
-    // upsertedIds tells which periods were new, so minutes are counted once.
+    // All periods in one unordered bulk upsert (was one round trip each)
     const periods = (dto.offlinePeriods ?? [])
       .map((period) => {
         const from = new Date(period.from);
@@ -96,9 +111,8 @@ export class DeviceStatusService {
           all.findIndex((q) => q.from.getTime() === p.from.getTime()) === i,
       );
     if (periods.length) {
-      let upsertedIds: Record<string, unknown> = {};
       try {
-        const result = await this.offlineModel.bulkWrite(
+        await this.offlineModel.bulkWrite(
           periods.map(({ from, to, durationMinutes }) => ({
             updateOne: {
               filter: { userId, offlineFrom: from },
@@ -116,7 +130,6 @@ export class DeviceStatusService {
           })),
           { ordered: false },
         );
-        upsertedIds = result.upsertedIds ?? {};
       } catch (error: any) {
         // A concurrent heartbeat already stored some periods (unique index on
         // userId + offlineFrom): those are not new. Anything else is real.
@@ -124,14 +137,7 @@ export class DeviceStatusService {
         const onlyDuplicates =
           writeErrors.length > 0 && writeErrors.every((w) => w?.code === 11000);
         if (!onlyDuplicates) throw error;
-        upsertedIds = error?.result?.upsertedIds ?? {};
       }
-      const inserted = new Set(Object.keys(upsertedIds).map(Number));
-      periods.forEach(({ from, durationMinutes }, i) => {
-        if (inserted.has(i) && dayKey(from) === today) {
-          offlineMinutesAdded += durationMinutes;
-        }
-      });
     }
     for (const { from } of periods) {
       if (!lastOfflineAt || from > lastOfflineAt) lastOfflineAt = from;
@@ -158,8 +164,7 @@ export class DeviceStatusService {
         });
     }
 
-    // One atomic write per heartbeat (no read first): today's offline minutes
-    // are carried over or reset by the pipeline itself.
+    // One atomic write per heartbeat (no read first)
     await this.statusModel.updateOne(
       { userId },
       [
@@ -177,24 +182,6 @@ export class DeviceStatusService {
             networkStatus: 'ONLINE',
             lastOnlineAt: now,
             ...(lastOfflineAt ? { lastOfflineAt } : {}),
-            offlineDay: today,
-            offlineMinutesToday: {
-              $round: [
-                {
-                  $add: [
-                    {
-                      $cond: [
-                        { $eq: ['$offlineDay', today] },
-                        { $ifNull: ['$offlineMinutesToday', 0] },
-                        0,
-                      ],
-                    },
-                    offlineMinutesAdded,
-                  ],
-                },
-                1,
-              ],
-            },
             ...(dto.workSessionId ? { workSessionId: dto.workSessionId } : {}),
             ...(dto.appVersion ? { appVersion: dto.appVersion } : {}),
             ...(dto.trackingHealth
@@ -229,6 +216,62 @@ export class DeviceStatusService {
     };
   }
 
+  /** Working time today with the app closed or the phone off, per user. */
+  private async offlineMinutesToday(userIds: string[]) {
+    const today = dayKey(new Date());
+    const { from, to } = dayBounds(today);
+    const db = this.mongo.getDb();
+    const byUser = { userId: { $in: userIds } };
+    const [sessions, aliveDays, logs] = await Promise.all([
+      db
+        .collection('work_sessions')
+        .find(
+          {
+            ...byUser,
+            dayStartTime: { $gte: from, $lte: to },
+            isDeleted: { $ne: true },
+          },
+          {
+            projection: {
+              userId: 1,
+              dayStartTime: 1,
+              dayEndTime: 1,
+              status: 1,
+            },
+          },
+        )
+        .toArray(),
+      this.aliveModel.find({ ...byUser, day: today }).lean(),
+      this.offlineModel
+        .find({ ...byUser, offlineTo: { $gt: from } })
+        .select('userId offlineFrom offlineTo')
+        .lean(),
+    ]);
+    const result = new Map<string, number>();
+    for (const { userId, slots } of aliveDays) {
+      if (!slots.length) continue;
+      const active = slotIntervals(slots);
+      // Nothing is known before the first contact of the day
+      const first = Math.min(...active.map(([start]) => start));
+      const windows = workWindows(
+        sessions.filter((session) => session.userId === userId),
+        Date.now(),
+      )
+        .map(([start, end]): Interval => [Math.max(start, first), end])
+        .filter(([start, end]) => end > start);
+      const noInternet = logIntervals(
+        logs.filter((log: any) => log.userId === userId),
+      );
+      result.set(
+        userId,
+        Math.round(
+          totalMinutes(uncovered(windows, [...active, ...noInternet])),
+        ),
+      );
+    }
+    return result;
+  }
+
   /** Latest device status per user, for manager / TL / admin views. */
   async getByUserIds(
     userIds: string[],
@@ -240,7 +283,7 @@ export class DeviceStatusService {
       .find({ userId: { $in: ids } })
       .lean();
     const now = Date.now();
-    const today = dayKey(new Date());
+    const offlineToday = await this.offlineMinutesToday(ids);
     for (const row of rows) {
       const lastActive = row.lastActiveAt ? new Date(row.lastActiveAt) : null;
       // Online = any recent contact: app use, heartbeat or a location upload
@@ -262,8 +305,7 @@ export class DeviceStatusService {
         lastOfflineAt: row.lastOfflineAt
           ? new Date(row.lastOfflineAt).toISOString()
           : null,
-        offlineMinutesToday:
-          row.offlineDay === today ? Number(row.offlineMinutesToday) || 0 : 0,
+        offlineMinutesToday: offlineToday.get(row.userId) ?? 0,
         lastHeartbeatAt: row.lastOnlineAt
           ? new Date(row.lastOnlineAt).toISOString()
           : null,

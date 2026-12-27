@@ -206,6 +206,7 @@ function feed(
     if (!isSpike(asFix(lastOf(state)), asFix(suspect), asFix(point))) {
       const accepted = accept(state, suspect, seenAt);
       state = accepted.state;
+      state.holdSamples = undefined; // fixes held at the previous place
       store.push(...accepted.store);
     }
   }
@@ -248,6 +249,7 @@ function releaseSuspect(state: FilterState, now: number, force: boolean) {
   if (!force && now - state.seenAt < FLUCTUATION.SUSPECT_TIMEOUT_MS)
     return { state, store: [] as StoredPoint[] };
   state.suspect = undefined;
+  state.holdSamples = undefined;
   return accept(state, suspect, state.seenAt);
 }
 

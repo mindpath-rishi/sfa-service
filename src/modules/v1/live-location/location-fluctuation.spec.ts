@@ -5,6 +5,8 @@ import {
   removeFluctuations,
   type Fix,
   removeExcursions,
+  removeHops,
+  cleanTrail,
   fixDistance,
 } from './location-fluctuation';
 
@@ -185,5 +187,65 @@ describe('removeExcursions (parked salesman, alternating bad fixes)', () => {
       at(home, 90),
     ];
     expect(removeExcursions(fixes)).toHaveLength(4);
+  });
+});
+
+describe('removeHops (several bad fixes in a row at a wrong place)', () => {
+  const LAT = -15.4;
+  // metres north of the parked place
+  const at = (meters: number, minute: number, spd: number | null = 0): Fix => ({
+    lat: LAT + meters / 111_320,
+    lng: 28.3,
+    t: Date.UTC(2026, 11, 27, 9) + minute * 60_000,
+    acc: 12,
+    spd,
+  });
+  const farthest = (fixes: Fix[]) =>
+    Math.max(...fixes.map((fix) => fixDistance(at(0, 0), fix)));
+
+  it('drops a 5-minute jump to a wrong place and back', () => {
+    const trail = [
+      at(0, 0),
+      at(3, 20),
+      at(220, 21),
+      at(225, 23),
+      at(218, 26),
+      at(4, 27),
+      at(0, 40),
+    ];
+    expect(farthest(cleanTrail(trail))).toBeLessThan(25);
+  });
+
+  it('keeps a walk to a shop and back (fixes on the way)', () => {
+    const trail = [0, 40, 90, 150, 200, 200, 150, 90, 40, 0].map((m, i) =>
+      at(m, i, 1.1),
+    );
+    expect(farthest(removeHops(trail))).toBeCloseTo(200, 0);
+  });
+
+  it('keeps a walk that starts from a parked place', () => {
+    const trail = [0, 0, 60, 120, 180, 120, 60, 0].map((m, i) => at(m, i, 1.1));
+    expect(farthest(removeHops(trail))).toBeCloseTo(180, 0);
+  });
+
+  it('does not mix fixes held at the old place into the new place', () => {
+    const trail = [
+      ...[0, 2, 3, 1].map((m, i) => at(m, i)),
+      ...[400, 402, 401, 403].map((m, i) => at(m, 10 + i)),
+    ];
+    const distances = removeFluctuations(trail)
+      .slice(4)
+      .map((fix) => fixDistance(at(0, 0), fix));
+    expect(Math.min(...distances)).toBeGreaterThan(390);
+  });
+
+  it('keeps a trip when the phone reports speed', () => {
+    const trail = [at(0, 0), at(300, 1, 8), at(320, 4), at(0, 6, 8)];
+    expect(removeHops(trail)).toHaveLength(4);
+  });
+
+  it('keeps a move to a new place that does not come back', () => {
+    const trail = [at(0, 0), at(300, 5), at(302, 7), at(301, 30)];
+    expect(removeHops(trail)).toHaveLength(4);
   });
 });

@@ -1,3 +1,5 @@
+import { APP_ALIVE_COLLECTION } from 'src/core/database/mongo/schema/app-alive-day.schema';
+import { markAppAlive } from '../live-location/app-alive';
 import {
   BadRequestException,
   Injectable,
@@ -1984,6 +1986,15 @@ export class SyncService implements OnModuleInit {
         const persistOfflineLocations = async () => {
           if (!offlineLocations.length) return;
           const now = new Date();
+          void markAppAlive(
+            this.connection.collection(APP_ALIVE_COLLECTION),
+            ownerId,
+            offlineLocations.map((location) =>
+              location.capturedAt
+                ? new Date(String(location.capturedAt)).getTime()
+                : now.getTime(),
+            ),
+          );
           // Same write-time filter / rounding as live points
           const points = filterBatch(
             offlineLocations.map((location) => ({

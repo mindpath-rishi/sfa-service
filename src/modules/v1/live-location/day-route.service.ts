@@ -22,8 +22,17 @@ import { MongoService } from 'src/core/database/mongo/mongo.service';
 import { LocationPointsStore } from './location-points.store';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { PlaceNameService } from './place-name.service';
+import { APP_ALIVE_COLLECTION } from 'src/core/database/mongo/schema/app-alive-day.schema';
+import {
+  logIntervals,
+  slotIntervals,
+  totalMinutes,
+  uncovered,
+  workWindows,
+  type Interval,
+} from './app-alive';
 import { BACKGROUND_MIN_ACCURACY_LIMIT_M } from './location-drift';
-import { removeFluctuations, removeExcursions } from './location-fluctuation';
+import { cleanTrail } from './location-fluctuation';
 import {
   distanceMeters,
   RoadSnapService,
@@ -178,6 +187,41 @@ const STOP_DEPARTURE_MAX_GAP_MS = 2 * 60 * 60 * 1000;
 const minutesBetween = (a: Date, b: Date) =>
   (b.getTime() - a.getTime()) / 60000;
 
+/**
+ * Puts every fix taken during a stop on the stop's place, so the wander of a
+ * parked phone does not show as movement. Times are kept.
+ */
+export const settleStops = <
+  T extends { latitude: number; longitude: number; capturedAt: Date },
+>(
+  points: T[],
+  stops: StopSpan[],
+  radiusM: number,
+): T[] => {
+  const spans = stops.map((stop) => ({
+    ...stop,
+    from: new Date(stop.start).getTime(),
+    to: new Date(stop.end).getTime(),
+  }));
+  return points.map((point) => {
+    const t = point.capturedAt.getTime();
+    const stop = spans.find(
+      (span) =>
+        t >= span.from &&
+        // The end is usually the first fix outside: that one is real movement
+        (t < span.to ||
+          (t === span.to &&
+            distanceMeters(
+              [span.latitude, span.longitude],
+              [point.latitude, point.longitude],
+            ) <= radiusM)),
+    );
+    return stop
+      ? { ...point, latitude: stop.latitude, longitude: stop.longitude }
+      : point;
+  });
+};
+
 const validLocation = (
   location?: { latitude?: number; longitude?: number } | null,
 ) =>
@@ -269,7 +313,7 @@ export class DayRouteService {
       accuracy: point.acc,
       speed: point.spd,
     }));
-    const points = this.clean(rawPoints);
+    let points = this.clean(rawPoints);
 
     /* ---------------- snapped path (cached per session) ---------------- */
     const pointsOfSession = (session: (typeof sessions)[number]) =>
@@ -279,6 +323,26 @@ export class DayRouteService {
           (!session.dayEndTime ||
             point.capturedAt <= new Date(session.dayEndTime)),
       );
+    // Per work session: nothing is tracked between a day end and a restart,
+    // so a stop never runs across it.
+    const sessionStops = await Promise.all(
+      sessions.map(async (session) => {
+        const sessionPoints = pointsOfSession(session);
+        const running = String(session.status).toUpperCase() === 'ACTIVE';
+        return this.detectStops(
+          sessionPoints,
+          await this.openStopUntil(employeeId, sessionPoints, session, running),
+        );
+      }),
+    );
+    // Wander during a stop is neither drawn on the map nor counted as distance
+    if (this.trackingSettings.current.fluctuationFilterEnabled)
+      points = settleStops(
+        points,
+        sessionStops.flat(),
+        this.trackingSettings.current.stopRadiusM,
+      );
+
     const snappedSegments = await Promise.all(
       sessions.map((session) => {
         const sessionPoints = pointsOfSession(session);
@@ -399,18 +463,6 @@ export class DayRouteService {
     // The time spent inside a shop visit at the same place is shown as the
     // visit (with its order). Only that time is cut out of the stop: waiting
     // before or after the visit stays on the timeline as a stop.
-    // Per work session: nothing is tracked between a day end and a restart,
-    // so a stop never runs across it.
-    const sessionStops = await Promise.all(
-      sessions.map(async (session) => {
-        const sessionPoints = pointsOfSession(session);
-        const running = String(session.status).toUpperCase() === 'ACTIVE';
-        return this.detectStops(
-          sessionPoints,
-          await this.openStopUntil(employeeId, sessionPoints, session, running),
-        );
-      }),
-    );
     const stops = trimStopsByVisits(
       sessionStops.flat(),
       visitEvents,
@@ -544,55 +596,77 @@ export class DayRouteService {
       );
     }
 
-    /* ---------------- offline (no internet) ---------------- */
-    // Reported by the phone; shown alongside, they do not split travel legs
-    // (points captured offline are uploaded later and still form the trail).
-    const offlineLogs = await db
-      .collection('user_offline_logs')
-      .find({
-        userId: employeeId,
-        offlineFrom: { $lt: until },
-        offlineTo: { $gt: from },
-      })
-      .sort({ offlineFrom: 1 })
-      .toArray()
-      .catch(() => []);
-    let offlineMinutes = 0;
-    offlineLogs.forEach((log, index) => {
-      const start = new Date(
-        Math.max(new Date(log.offlineFrom).getTime(), from.getTime()),
-      );
-      const end = new Date(
-        Math.min(new Date(log.offlineTo).getTime(), until.getTime()),
-      );
-      const minutes = minutesBetween(start, end);
-      if (minutes < 1) return;
-      offlineMinutes += minutes;
-      const offlineMode = log.reason === 'OFFLINE_MODE';
+    /* ---------------- offline (app closed / phone off) ---------------- */
+    // Shown alongside, they do not split travel legs. Time without internet or
+    // in Offline Mode (reported by the phone) is work, not offline time.
+    const [alive, noInternetLogs] = await Promise.all([
+      db
+        .collection(APP_ALIVE_COLLECTION)
+        .findOne({ userId: employeeId, day: dayString }),
+      db
+        .collection('user_offline_logs')
+        .find({
+          userId: employeeId,
+          offlineFrom: { $lt: until },
+          offlineTo: { $gt: from },
+        })
+        .toArray(),
+    ]);
+    const slots = slotIntervals(alive?.slots as number[] | undefined);
+    // Before the phone's first slot (days recorded before slots existed) a stop
+    // is the only sign that a parked phone was on.
+    const firstSlot = Math.min(...slots.map(([start]) => start));
+    const offlineGaps = uncovered(workWindows(sessions, until.getTime()), [
+      ...slots,
+      ...logIntervals(noInternetLogs),
+      ...points.map((p): Interval => {
+        const t = p.capturedAt.getTime();
+        return [t, t];
+      }),
+      ...stopEvents
+        .filter((stop) => stop.end)
+        .map(
+          (stop): Interval => [
+            new Date(stop.start).getTime(),
+            Math.min(new Date(stop.end!).getTime(), firstSlot),
+          ],
+        ),
+    ]);
+    const offlineMinutes = totalMinutes(offlineGaps);
+    offlineGaps.forEach(([start, end], index) => {
+      const minutes = (end - start) / 60_000;
       timeline.push({
         id: `offline-${index}`,
         type: 'OFFLINE',
-        title: offlineMode ? 'Offline Mode' : 'Offline · no internet',
-        subtitle: `${Math.round(minutes)} min used offline`,
-        start: start.toISOString(),
-        end: end.toISOString(),
+        title: 'Offline · app not active',
+        subtitle: `${Math.round(minutes)} min app closed or phone off`,
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
         durationMinutes: round(minutes, 1),
       });
     });
-    /* ---------------- location tracked / not tracked ---------------- */
+    /* ---------------- app running, but no location ---------------- */
     const tracking = this.trackingCoverage(sessions, points, stopEvents, to);
-    tracking.gaps.forEach((gap, index) =>
+    const notTrackedGaps = uncovered(
+      tracking.gaps.map(
+        (gap): Interval => [gap.start.getTime(), gap.end.getTime()],
+      ),
+      offlineGaps,
+      NOT_TRACKED_EVENT_MIN_MS,
+    );
+    notTrackedGaps.forEach(([start, end], index) => {
+      const minutes = (end - start) / 60_000;
       timeline.push({
         id: `not-tracked-${index}`,
         type: 'NOT_TRACKED',
         title: 'Location not tracked',
-        subtitle: `${Math.round(gap.minutes)} min without location`,
-        start: gap.start.toISOString(),
-        end: gap.end.toISOString(),
-        durationMinutes: round(gap.minutes, 1),
-      }),
-    );
-    if (offlineLogs.length || tracking.gaps.length)
+        subtitle: `${Math.round(minutes)} min without location`,
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
+        durationMinutes: round(minutes, 1),
+      });
+    });
+    if (offlineGaps.length || notTrackedGaps.length)
       timeline.sort(
         (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime(),
       );
@@ -689,7 +763,10 @@ export class DayRouteService {
           idleMinutes: Math.round(idleMinutes),
           offlineMinutes: Math.round(offlineMinutes),
           trackedMinutes: Math.round(tracking.trackedMinutes),
-          notTrackedMinutes: Math.round(tracking.notTrackedMinutes),
+          // Offline time is reported on its own
+          notTrackedMinutes: Math.round(
+            Math.max(0, tracking.notTrackedMinutes - offlineMinutes),
+          ),
           visits: visitEvents.length,
           productiveVisits: visitEvents.filter((v) => v.outcome === 'ORDER')
             .length,
@@ -739,17 +816,15 @@ export class DayRouteService {
     // (points stored before the write-time filter existed still have them).
     // Then out-and-back excursions (A, B, A, C, A …) that each single-step
     // check lets through: they added kilometres to a parked salesman.
-    return removeExcursions(
-      removeFluctuations(
-        valid.map((point) => ({
-          point,
-          lat: point.latitude,
-          lng: point.longitude,
-          t: point.capturedAt.getTime(),
-          acc: point.accuracy,
-          spd: point.speed,
-        })),
-      ),
+    return cleanTrail(
+      valid.map((point) => ({
+        point,
+        lat: point.latitude,
+        lng: point.longitude,
+        t: point.capturedAt.getTime(),
+        acc: point.accuracy,
+        spd: point.speed,
+      })),
     ).map(({ point, lat, lng, acc }) => ({
       ...point,
       latitude: lat,

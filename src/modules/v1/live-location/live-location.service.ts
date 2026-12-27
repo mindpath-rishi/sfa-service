@@ -24,7 +24,13 @@ import { CreateLiveLocationDto } from './dto/create-live-location.dto';
 import { LiveLocationQueryDto } from './dto/live-location-query.dto';
 import { TrackLiveLocationDto } from './dto/track-live-location.dto';
 import { LIVE_LOCATION } from './live-location.constants';
+import {
+  AppAliveDay,
+  AppAliveDaySchema,
+} from 'src/core/database/mongo/schema/app-alive-day.schema';
+import { markAppAlive } from './app-alive';
 import { LiveBroadcastFilter } from './live-broadcast.filter';
+import { cleanTrail } from './location-fluctuation';
 import { LocationPointsStore, type StoredPoint } from './location-points.store';
 import { TrackingSettingsService } from './tracking-settings.service';
 
@@ -51,6 +57,7 @@ export type LiveLocationUpdate = {
 export class LiveLocationService {
   private readonly workSessionModel: Model<WorkSession>;
   private readonly deviceStatusModel: Model<DeviceStatus>;
+  private readonly aliveModel: Model<AppAliveDay>;
   /** userId → last battery write (level, charging, time) */
   private readonly batteryWrites = new Map<
     string,
@@ -79,6 +86,7 @@ export class LiveLocationService {
       DeviceStatus.name,
       DeviceStatusSchema,
     );
+    this.aliveModel = mongo.getModel(AppAliveDay.name, AppAliveDaySchema);
   }
 
   /**
@@ -141,6 +149,15 @@ export class LiveLocationService {
     } catch {
       this.batteryWrites.delete(userId);
     }
+  }
+
+  /** The app was running at these times (also offline points sent later) */
+  markAlive(userId: string, times: (Date | string | undefined)[]) {
+    return markAppAlive(
+      this.aliveModel,
+      userId,
+      times.map((time) => (time ? new Date(time).getTime() : Date.now())),
+    );
   }
 
   /**
@@ -366,6 +383,10 @@ export class LiveLocationService {
       payload,
       newestCapturedAt ? new Date(newestCapturedAt) : null,
     );
+    void this.markAlive(
+      userId,
+      locations.map((l) => l.capturedAt),
+    );
 
     const updates: LiveLocationUpdate[] = [];
     let persistedCount = 0;
@@ -483,7 +504,31 @@ export class LiveLocationService {
       startDate,
       endDate,
     );
-    return points.map((point) => this.fromStored(point));
+    // Bad fixes are not part of the trail shown on the live map
+    const bySession = new Map<string, StoredPoint[]>();
+    for (const point of points) {
+      const list = bySession.get(point.m.workSessionId) ?? [];
+      list.push(point);
+      bySession.set(point.m.workSessionId, list);
+    }
+    return [...bySession.values()].flatMap((list) =>
+      cleanTrail(
+        list
+          .map((point) => ({
+            point,
+            lat: point.lat,
+            lng: point.lng,
+            t: new Date(point.t).getTime(),
+            acc: point.acc,
+            spd: point.spd,
+          }))
+          .sort((a, b) => a.t - b.t),
+      ).map(({ point, lat, lng }) => ({
+        ...this.fromStored(point),
+        latitude: lat,
+        longitude: lng,
+      })),
+    );
   }
 
   async findLatestForSession(workSessionId?: string) {

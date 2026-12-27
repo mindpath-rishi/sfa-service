@@ -109,6 +109,9 @@ export class LiveLocationGateway implements OnGatewayConnection, OnModuleInit {
         payload,
         data.location.capturedAt,
       );
+      void this.liveLocationService.markAlive(auth.sub, [
+        data.location.capturedAt,
+      ]);
       // Stationary ping: online status + live marker only, never a route point
       if (payload.ping) {
         return { success: true, statusCode: 200, message: 'Ping received' };

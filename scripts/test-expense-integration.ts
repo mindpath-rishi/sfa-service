@@ -198,18 +198,18 @@ async function main() {
     await assert.rejects(service.deleteRate(upc.rateId), BadRequestException);
 
     await service.replaceWithdrawalCharges({
-      slabs: [{ minAmount: 0, maxAmount: 1, chargePercent: 99 }],
+      slabs: [{ minAmount: 0, maxAmount: 1, chargeAmount: 99 }],
     });
     const { data: slabs } = await service.replaceWithdrawalCharges({
       slabs: [
-        { minAmount: 501, maxAmount: 1000, chargePercent: 2.5 },
-        { minAmount: 1, maxAmount: 500, chargePercent: 2 },
-        { minAmount: 1001, maxAmount: 5000, chargePercent: 3 },
+        { minAmount: 501, maxAmount: 1000, chargeAmount: 15 },
+        { minAmount: 1, maxAmount: 500, chargeAmount: 6 },
+        { minAmount: 1001, maxAmount: 5000, chargeAmount: 30 },
       ],
     });
     assert.deepEqual(
-      slabs.map((s) => s.chargePercent),
-      [2, 2.5, 3],
+      slabs.map((s) => s.chargeAmount),
+      [6, 15, 30],
     );
   });
 
@@ -253,7 +253,7 @@ async function main() {
     assert.equal(data.expenseOption, 'FOOD_AND_NIGHT_STAY');
     assert.equal(+data.fromDate, +d(2026, 11, 19));
     assert.equal(data.noOfDays, 3);
-    assert.equal(data.totalAmount, 750 + 18.75); // 2.5% of 750
+    assert.equal(data.totalAmount, 750 + 15); // fixed charge of 501-1000
   });
 
   test('Sunday → window closed', async () => {
@@ -286,7 +286,7 @@ async function main() {
     assert.equal(data.toBeAdjustedDays, 3);
     assert.equal(data.payableDays, 3);
     assert.equal(data.previousExpenseId, week1[0].expenseId);
-    assert.equal(data.totalAmount, 306); // 300 + 2%
+    assert.equal(data.totalAmount, 306); // 300 + fixed 6
     assert.deepEqual(
       data.adjustedDates.map((x) => +x),
       [d(2026, 11, 19), d(2026, 11, 20), d(2026, 11, 21)].map((x) => +x),

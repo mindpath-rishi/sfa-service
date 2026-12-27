@@ -45,13 +45,6 @@ export class DeviceStatus {
   @Prop({ type: Date })
   lastOnlineAt?: Date;
 
-  /** Total offline minutes captured today (calendar day of lastActiveAt) */
-  @Prop({ type: Number, default: 0 })
-  offlineMinutesToday?: number;
-
-  @Prop({ type: String })
-  offlineDay?: string;
-
   @Prop({ ref: 'WorkSession', type: String })
   workSessionId?: string;
 

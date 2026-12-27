@@ -1078,18 +1078,12 @@ export class ExpenseService
         `${EXPENSE.OVERLAPPING_SLAB}: ${a.minAmount}-${a.maxAmount} and ${b.minAmount}-${b.maxAmount}`,
       );
     }
-    // Keep only the value the slab's type uses
-    const slabs = dto.slabs.map(
-      ({ minAmount, maxAmount, chargeType, chargePercent, chargeAmount }) =>
-        chargeType === WithdrawalChargeType.FIXED
-          ? { minAmount, maxAmount, chargeType, chargeAmount }
-          : {
-              minAmount,
-              maxAmount,
-              chargeType: WithdrawalChargeType.PERCENT,
-              chargePercent,
-            },
-    );
+    const slabs = dto.slabs.map(({ minAmount, maxAmount, chargeAmount }) => ({
+      minAmount,
+      maxAmount,
+      chargeType: WithdrawalChargeType.FIXED,
+      chargeAmount,
+    }));
 
     await this.withTransaction(async (session) => {
       await this.chargeModel.deleteMany({}, { session });
@@ -1373,6 +1367,7 @@ export class ExpenseService
         withdrawalCharges: round2(Number(slab.chargeAmount ?? 0)),
       };
     }
+    // Percentage slabs can no longer be saved; old ones apply until replaced
     const percent = Number(slab.chargePercent ?? 0);
     return {
       withdrawalChargeType: WithdrawalChargeType.PERCENT,
