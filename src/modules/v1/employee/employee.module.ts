@@ -1,3 +1,4 @@
+import { VanModule } from '../van/van.module';
 import { DeviceStatusModule } from '../device-status/device-status.module';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
@@ -124,6 +125,7 @@ import {
     UserModule,
     LiveLocationModule,
     PositionModule,
+    VanModule,
   ],
   controllers: [EmployeeController],
   providers: [EmployeeService],

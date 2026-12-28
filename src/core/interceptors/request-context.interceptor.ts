@@ -35,6 +35,7 @@ export class RequestContextInterceptor implements NestInterceptor {
         name: req.user?.name,
         role: req.user?.role,
         roleId: req.user?.roleId,
+        baseRole: req.user?.baseRole,
         vanId: req.user?.vanId,
         vanName: req.user?.vanName,
         deviceId: req.user?.deviceId,

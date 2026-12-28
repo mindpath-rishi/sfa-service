@@ -16,6 +16,7 @@
  * - Business logic is delegated to EmployeeService
  */
 
+import { EmployeeLoginDto } from './dto/employee-login.dto';
 import {
   Body,
   Controller,
@@ -711,6 +712,17 @@ export class EmployeeController {
   @ApiNotFoundResponse()
   async getEmployeeStats(@Param('employeeId') employeeId: string) {
     return this.employeeService.getEmployeeStats(employeeId);
+  }
+
+  @Permissions('EMPLOYEE_UPDATE')
+  @BackOfficeOnly()
+  @Patch(':employeeId/login')
+  @ApiOperation({ summary: 'Give or take away a driver’s app login' })
+  setDriverLogin(
+    @Param('employeeId') employeeId: string,
+    @Body() dto: EmployeeLoginDto,
+  ) {
+    return this.employeeService.setDriverLogin(employeeId, dto);
   }
 
   @Permissions('EMPLOYEE_UPDATE')

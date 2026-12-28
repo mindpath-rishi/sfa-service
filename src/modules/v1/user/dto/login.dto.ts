@@ -355,3 +355,9 @@ export class UpdateOwnProfileDto {
   @MaxLength(20)
   mobile?: string;
 }
+
+export class SwitchRoleDto {
+  @ApiProperty({ enum: ['DRIVER', 'SALESMAN'] })
+  @IsIn(['DRIVER', 'SALESMAN'], { message: 'role must be DRIVER or SALESMAN' })
+  role!: 'DRIVER' | 'SALESMAN';
+}

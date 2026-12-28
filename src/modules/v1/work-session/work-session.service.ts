@@ -1,3 +1,9 @@
+import { retryOnWriteConflict } from 'src/core/database/mongo/transaction-retry.util';
+import {
+  isDriverRole,
+  roleKey,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
 import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
@@ -80,117 +86,133 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
 
   async create(payload: CreateWorkSessionDto) {
     try {
-      return await this.withTransaction(async (session) => {
-        const ctx = RequestContextStore.getStore();
+      return await retryOnWriteConflict(() =>
+        this.withTransaction(async (session) => {
+          const ctx = RequestContextStore.getStore();
 
-        /* ======================================================
-         * CHECK EXISTING ACTIVE SESSION
-         * ====================================================== */
+          /* ======================================================
+           * CHECK EXISTING ACTIVE SESSION
+           * ====================================================== */
 
-        const filter: FilterQuery<WorkSession> = {
-          userId: ctx?.userId,
-          vanId: ctx?.vanId,
-          status: WorkSessionStatus.ACTIVE,
-        };
+          const filter: FilterQuery<WorkSession> = {
+            userId: ctx?.userId,
+            vanId: ctx?.vanId,
+            status: WorkSessionStatus.ACTIVE,
+          };
 
-        const existing = await this.findOne(filter, {
-          session,
-          includeDeleted: true,
-        });
+          const existing = await this.findOne(filter, {
+            session,
+            includeDeleted: true,
+          });
 
-        if (existing && !existing.isDeleted) {
-          throw new ConflictException(WORK_SESSION.DUPLICATE);
-        }
+          if (existing && !existing.isDeleted) {
+            throw new ConflictException(WORK_SESSION.DUPLICATE);
+          }
 
-        /* ======================================================
-         * CREATE WORK SESSION
-         * ====================================================== */
+          /* ======================================================
+           * CREATE WORK SESSION
+           * ====================================================== */
 
-        const dayStartLocation = this.normalizeLocation(
-          payload.dayStartLocation || (payload as any).startLocation,
-        );
-        const vanId = payload.vanId || ctx?.vanId;
-        const van = vanId
-          ? await this.vanModel
-              .findOne({ vanId, isDeleted: { $ne: true } })
-              .select('name driverEmployeeId driverName status')
-              .session(session)
-              .lean()
-          : undefined;
-        // A broken-down van stays unavailable until a manager marks it working.
-        if ((van as any)?.status === 'BREAKDOWN') {
-          throw new BadRequestException(
-            `Vehicle ${vanId} is under breakdown and cannot be used until a manager marks it as working`,
+          const dayStartLocation = this.normalizeLocation(
+            payload.dayStartLocation || (payload as any).startLocation,
           );
-        }
+          const vanId = payload.vanId || ctx?.vanId;
+          const van = vanId
+            ? await this.vanModel
+                .findOne({ vanId, isDeleted: { $ne: true } })
+                .select('name driverEmployeeId driverName status')
+                .session(session)
+                .lean()
+            : undefined;
+          // A broken-down van stays unavailable until a manager marks it working.
+          if ((van as any)?.status === 'BREAKDOWN') {
+            throw new BadRequestException(
+              `Vehicle ${vanId} is under breakdown and cannot be used until a manager marks it as working`,
+            );
+          }
 
-        const newWork: Partial<WorkSession> = {
-          userId: ctx?.userId,
-          userName: ctx?.name,
-          vanId,
-          vanName: van?.name || ctx?.vanName,
-          driverEmployeeId: van?.driverEmployeeId,
-          driverName: van?.driverName,
-          dayStartTime: new Date(),
-          dayStartImageMediaId: payload.dayStartImageMediaId,
-          dayStartImageUrl: payload.dayStartImageUrl,
-          dayStartLocation,
-          status: WorkSessionStatus.ACTIVE,
-        };
+          const driverDay = isDriverRole(ctx?.baseRole);
+          if (driverDay && !van) {
+            throw new BadRequestException(
+              'No van is mapped to you. Ask your manager to map you to a van.',
+            );
+          }
 
-        // if (payl.routeId) {
-        //   payload['routeId'] = reqBody.routeId;
-        // }
+          const newWork: Partial<WorkSession> = {
+            userId: ctx?.userId,
+            userName: ctx?.name,
+            vanId,
+            vanName: van?.name || ctx?.vanName,
+            driverEmployeeId: van?.driverEmployeeId,
+            driverName: van?.driverName,
+            dayStartTime: new Date(),
+            dayStartImageMediaId: payload.dayStartImageMediaId,
+            dayStartImageUrl: payload.dayStartImageUrl,
+            dayStartLocation,
+            status: WorkSessionStatus.ACTIVE,
+            ...(driverDay
+              ? {
+                  driverDay: true,
+                  actingRole: roleKey(ctx?.role),
+                  actedAsSalesman: !isDriverRole(ctx?.role),
+                }
+              : {}),
+          };
 
-        const workSessionDoc = await this.save(
-          {
-            workSessionId: IdGenerator.generate('WORK', 8),
-            ...newWork,
-            // Locks the day to this device (see UserService login)
-            ...(ctx?.deviceId ? { deviceId: ctx.deviceId } : {}),
-          },
-          { session },
-        );
+          // if (payl.routeId) {
+          //   payload['routeId'] = reqBody.routeId;
+          // }
 
-        /* ======================================================
-         * CREATE ACTIVITY (SAME TRANSACTION)
-         * ====================================================== */
+          const workSessionDoc = await this.save(
+            {
+              workSessionId: IdGenerator.generate('WORK', 8),
+              ...newWork,
+              // Locks the day to this device (see UserService login)
+              ...(ctx?.deviceId ? { deviceId: ctx.deviceId } : {}),
+            },
+            { session },
+          );
 
-        const activityPayload: CreateActivityDto & {
-          vanId: any;
-        } = {
-          name: payload.activityName || 'Work Session',
-          description: payload.description || '',
-          workSessionId: workSessionDoc.workSessionId,
-          routeId: payload.routeId,
-          totalShops: payload.totalShops,
-          routeName: payload.routeName,
-          customerCategoryId: payload.customerCategoryId,
-          vanId: payload?.vanId,
-        };
+          /* ======================================================
+           * CREATE ACTIVITY (SAME TRANSACTION)
+           * ====================================================== */
 
-        await this.activityService.create(activityPayload, { session });
+          const activityPayload: CreateActivityDto & {
+            vanId: any;
+          } = {
+            name: payload.activityName || 'Work Session',
+            description: payload.description || '',
+            workSessionId: workSessionDoc.workSessionId,
+            routeId: payload.routeId,
+            totalShops: payload.totalShops,
+            routeName: payload.routeName,
+            customerCategoryId: payload.customerCategoryId,
+            vanId: payload?.vanId,
+          };
 
-        // if (payload.routeId) {
-        //   const newRouteSession: CreateRouteSessionDto = {
-        //     workSessionId: workSessionDoc.workSessionId,
-        //     routeId: payload.routeId,
-        //     totalShops: payload.totalShops || 0,
-        //   };
+          await this.activityService.create(activityPayload, { session });
 
-        //   await this.routeSessionService.create(newRouteSession, { session });
-        // }
+          // if (payload.routeId) {
+          //   const newRouteSession: CreateRouteSessionDto = {
+          //     workSessionId: workSessionDoc.workSessionId,
+          //     routeId: payload.routeId,
+          //     totalShops: payload.totalShops || 0,
+          //   };
 
-        /* ======================================================
-         * RESPONSE
-         * ====================================================== */
+          //   await this.routeSessionService.create(newRouteSession, { session });
+          // }
 
-        return {
-          statusCode: HttpStatus.CREATED,
-          message: WORK_SESSION.CREATED,
-          data: workSessionDoc,
-        };
-      });
+          /* ======================================================
+           * RESPONSE
+           * ====================================================== */
+
+          return {
+            statusCode: HttpStatus.CREATED,
+            message: WORK_SESSION.CREATED,
+            data: workSessionDoc,
+          };
+        }),
+      );
     } catch (error) {
       this.handleDuplicateError(error);
     }
@@ -750,6 +772,29 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
   }
 
   /** True when any visit of the day was uploaded by offline sync. */
+  /**
+   * Is someone else still out with the van's stock? For a salesman's day that
+   * can only be a driver working as SALESMAN; for a driver's day also the
+   * salesman.
+   */
+  private async vanInUseByAnother(workSession: any, session: any) {
+    if (!workSession.vanId) return false;
+    const sellingDriver = { driverDay: true, actingRole: SALESMAN_ROLE };
+    return Boolean(
+      await this.model
+        .exists({
+          vanId: workSession.vanId,
+          workSessionId: { $ne: workSession.workSessionId },
+          status: { $in: [WorkSessionStatus.ACTIVE, WorkSessionStatus.PAUSED] },
+          isDeleted: { $ne: true },
+          ...(workSession.driverDay
+            ? { $or: [{ driverDay: { $ne: true } }, sellingDriver] }
+            : sellingDriver),
+        })
+        .session(session),
+    );
+  }
+
   private async hasOfflineVisits(workSessionId: string, session: any) {
     const visit = await this.vanModel.db.collection('shop_visits').findOne(
       {
@@ -825,6 +870,10 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
     const dayEndLocation = this.normalizeLocation(payload.dayEndLocation);
     workSession.dayEndLocation = dayEndLocation;
     workSession.status = WorkSessionStatus.COMPLETED;
+    if (payload.dayEndImageMediaId)
+      workSession.dayEndImageMediaId = payload.dayEndImageMediaId;
+    if (payload.dayEndImageUrl)
+      workSession.dayEndImageUrl = payload.dayEndImageUrl;
     if (auto) {
       workSession.autoClosed = true;
       workSession.autoCloseReason = auto.reason;
@@ -860,6 +909,16 @@ export class WorkSessionService extends MongoRepository<WorkSession> {
       (await this.hasOfflineVisits(workSessionId, session));
     if (!auto || !usedOfflineMode) {
       await this.closeOpenVisits(workSessionId, employeeId, endedAt, session);
+    }
+
+    // Settle the van stock only when it is this user's to settle: a driver who
+    // never sold has none, and a van still being sold from is settled by the
+    // last seller out.
+    if (
+      (workSession.driverDay && !workSession.actedAsSalesman) ||
+      (await this.vanInUseByAnother(workSession, session))
+    ) {
+      return undefined;
     }
 
     /* ======================================================

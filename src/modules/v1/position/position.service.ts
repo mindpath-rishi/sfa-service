@@ -1,4 +1,9 @@
 import {
+  DRIVER_ROLE,
+  isDriverRole,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
+import {
   assertNotOnActiveDay,
   changedFields,
 } from 'src/core/database/mongo/active-day.guard';
@@ -162,6 +167,7 @@ export class PositionService extends MongoRepository<Position> {
     employeeId?: string,
     currentPositionId?: string,
     session?: ClientSession,
+    roleName?: unknown,
   ) {
     if (!employeeId) return;
 
@@ -180,9 +186,16 @@ export class PositionService extends MongoRepository<Position> {
         `Only an active employee can be mapped to a position: ${employeeId}`,
       );
     }
-    if (employee.employeeType === EmployeeType.SUPPORTING_STAFF) {
+    const isSupportingStaff =
+      employee.employeeType === EmployeeType.SUPPORTING_STAFF;
+    if (isSupportingStaff && !isDriverRole(roleName)) {
       throw new BadRequestException(
-        'Supporting staff cannot be mapped to a position',
+        'Supporting staff can only be mapped to a Driver position',
+      );
+    }
+    if (!isSupportingStaff && isDriverRole(roleName)) {
+      throw new BadRequestException(
+        'Only supporting staff (drivers) can be mapped to a Driver position',
       );
     }
 
@@ -423,16 +436,19 @@ export class PositionService extends MongoRepository<Position> {
       .toUpperCase();
     if (
       offlineAccessAllowed &&
-      !['SALESMAN', 'SALES', 'SALES_EXECUTIVE'].includes(roleName)
+      !['SALESMAN', 'SALES', 'SALES_EXECUTIVE', DRIVER_ROLE].includes(roleName)
     ) {
       throw new BadRequestException(
         'Offline access can only be enabled for a sales position.',
       );
     }
 
-    if (roleName === 'SALESMAN' && new Set(vanIds.filter(Boolean)).size > 1) {
+    if (
+      [SALESMAN_ROLE, DRIVER_ROLE].includes(roleName) &&
+      new Set(vanIds.filter(Boolean)).size > 1
+    ) {
       throw new BadRequestException(
-        'A SALESMAN position can be assigned to only one van.',
+        `A ${roleName} position can be assigned to only one van.`,
       );
     }
     return role;
@@ -583,7 +599,7 @@ export class PositionService extends MongoRepository<Position> {
 
     // Vans roll up from sales positions to their reporting chain, so only
     // sales positions are checked for van conflicts.
-    if (roleName !== 'SALESMAN') return;
+    if (![SALESMAN_ROLE, DRIVER_ROLE].includes(roleName)) return;
 
     const excludedPositionIds = [reportTo, currentPositionId].filter(
       (positionId): positionId is string => Boolean(positionId),
@@ -609,14 +625,89 @@ export class PositionService extends MongoRepository<Position> {
     ];
     if (assignedElsewhere.length) {
       throw new ConflictException(
-        `Van(s) already assigned to another salesperson position: ${assignedElsewhere.join(', ')}`,
+        `Van(s) already assigned to another ${
+          roleName === DRIVER_ROLE ? 'driver' : 'salesperson'
+        } position: ${assignedElsewhere.join(', ')}`,
       );
     }
   }
 
+  /**
+   * A DRIVER position and its van point at each other: keep the van's driver
+   * in line with the position. (VanService does the reverse.)
+   */
+  private async syncVanDriver(
+    roleName: unknown,
+    positionId: string,
+    before: { employeeId?: string; vanIds?: string[] } | undefined,
+    after: { employeeId?: string | null; vanIds?: string[] },
+    session?: ClientSession,
+  ) {
+    if (!isDriverRole(roleName)) return;
+    const vanId = after.vanIds?.find(Boolean);
+    const driverId = after.employeeId || undefined;
+
+    // Mapped to a position without choosing a van: keep the van this driver
+    // already has from the van page.
+    if (!vanId && driverId && before?.employeeId !== driverId) {
+      const van = await this.vanModel
+        .findOne({ driverEmployeeId: driverId, isDeleted: { $ne: true } })
+        .select('vanId categoryIds')
+        .session(session ?? null)
+        .lean();
+      if (van) {
+        await this.model.updateOne(
+          { positionId },
+          { $set: { vanIds: [van.vanId], parentCategoryId: van.categoryIds } },
+          { session },
+        );
+      }
+      return;
+    }
+
+    const released = [before?.employeeId, driverId].filter(Boolean);
+    if (released.length) {
+      await this.vanModel.updateMany(
+        {
+          driverEmployeeId: { $in: released },
+          ...(vanId && driverId
+            ? { $nor: [{ vanId, driverEmployeeId: driverId }] }
+            : {}),
+        },
+        { $unset: { driverEmployeeId: 1, driverName: 1 } },
+        { session },
+      );
+    }
+    if (!vanId || !driverId) return;
+
+    const taken = await this.vanModel
+      .findOne({
+        vanId,
+        driverEmployeeId: { $exists: true, $nin: [null, '', driverId] },
+      })
+      .select('driverEmployeeId driverName')
+      .session(session ?? null)
+      .lean();
+    if (taken) {
+      throw new ConflictException(
+        `Van ${vanId} already has driver ${taken.driverName ?? taken.driverEmployeeId}. Remove them from the van first.`,
+      );
+    }
+    const driver = await this.employeeModel
+      .findOne({ employeeId: driverId })
+      .select('name')
+      .session(session ?? null)
+      .lean();
+    await this.vanModel.updateOne(
+      { vanId },
+      { $set: { driverEmployeeId: driverId, driverName: driver?.name } },
+      { session },
+    );
+  }
+
   /** Sales positions hold their own van; every other position rolls up. */
   private isVanHoldingRole(roleName?: string) {
-    return ['SALESMAN', 'SALES', 'SALES_EXECUTIVE'].includes(
+    return ['SALESMAN', 'SALES', 'SALES_EXECUTIVE', DRIVER_ROLE].includes(
       String(roleName ?? '')
         .trim()
         .toUpperCase(),
@@ -654,8 +745,13 @@ export class PositionService extends MongoRepository<Position> {
       const role = await roleQuery;
 
       if (!this.isVanHoldingRole(role?.name)) {
+        // A driver's van is already there through its salesman position.
+        const driverRoleIds = await this.roleModel
+          .distinct('roleId', { name: DRIVER_ROLE })
+          .session(session ?? null);
         const childVanIdsQuery = this.model.distinct('vanIds', {
           reportTo: currentPositionId,
+          roleId: { $nin: driverRoleIds },
           status: PositionStatus.ACTIVE,
           isDeleted: { $ne: true },
         });
@@ -700,6 +796,7 @@ export class PositionService extends MongoRepository<Position> {
           payload.employeeId || undefined,
           undefined,
           session,
+          role.name,
         );
         const hierarchy = await this.getReportingHierarchy(
           payload.reportTo,
@@ -722,8 +819,10 @@ export class PositionService extends MongoRepository<Position> {
           undefined,
           session,
         );
-        const isSalesmanRole =
-          String(role.name).trim().toUpperCase() === 'SALESMAN';
+        // Categories follow the van, for the salesman and for its driver.
+        const isSalesmanRole = [SALESMAN_ROLE, DRIVER_ROLE].includes(
+          String(role.name).trim().toUpperCase(),
+        );
         const assignedVanCategoryIds = isSalesmanRole
           ? await this.getAssignedVanCategoryIds(vanIds, session)
           : undefined;
@@ -780,6 +879,13 @@ export class PositionService extends MongoRepository<Position> {
             payload.employeeId,
             session,
           );
+          await this.syncVanDriver(
+            role.name,
+            existing.positionId,
+            undefined,
+            { employeeId: payload.employeeId, vanIds },
+            session,
+          );
           await this.rollUpVanIds(existing.positionId, session);
           const restored = await this.findOne(
             { positionId: existing.positionId },
@@ -809,6 +915,13 @@ export class PositionService extends MongoRepository<Position> {
             { session },
           );
         }
+        await this.syncVanDriver(
+          role.name,
+          doc.positionId,
+          undefined,
+          { employeeId: payload.employeeId, vanIds },
+          session,
+        );
         await this.rollUpVanIds(doc.positionId, session);
         const created = await this.findOne(
           { positionId: doc.positionId },
@@ -986,6 +1099,7 @@ export class PositionService extends MongoRepository<Position> {
           nextEmployeeId,
           positionId,
           session,
+          role.name,
         );
         const holdsOwnVans = this.isVanHoldingRole(role.name);
         await this.validatePositionVanAssignments(
@@ -996,8 +1110,10 @@ export class PositionService extends MongoRepository<Position> {
           positionId,
           session,
         );
-        const isSalesmanRole =
-          String(role.name).trim().toUpperCase() === 'SALESMAN';
+        // Categories follow the van, for the salesman and for its driver.
+        const isSalesmanRole = [SALESMAN_ROLE, DRIVER_ROLE].includes(
+          String(role.name).trim().toUpperCase(),
+        );
         const assignedVanCategoryIds = isSalesmanRole
           ? await this.getAssignedVanCategoryIds(nextVanIds, session)
           : undefined;
@@ -1076,6 +1192,13 @@ export class PositionService extends MongoRepository<Position> {
         if (existing.reportTo && existing.reportTo !== nextReportTo) {
           await this.rollUpVanIds(existing.reportTo, session);
         }
+        await this.syncVanDriver(
+          role.name,
+          positionId,
+          existing,
+          { employeeId: nextEmployeeId, vanIds: nextVanIds },
+          session,
+        );
         await this.rollUpVanIds(positionId, session);
         const updated = await this.findOne(
           { positionId },
@@ -1119,6 +1242,11 @@ export class PositionService extends MongoRepository<Position> {
     }
 
     await this.softDelete({ positionId });
+    const role = await this.roleModel
+      .findOne({ roleId: existing.roleId })
+      .select('name')
+      .lean();
+    await this.syncVanDriver(role?.name, positionId, existing, {});
     await this.rollUpVanIds(existing.reportTo);
     if (existing.employeeId) {
       await this.employeeModel.updateOne(

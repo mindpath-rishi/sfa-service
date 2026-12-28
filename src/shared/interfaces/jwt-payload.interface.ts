@@ -12,4 +12,6 @@ export interface JwtPayload {
   vanId?: string; // optional but useful
   vanName?: string; // optional but useful
   offlineAccessAllowed?: boolean;
+  /** Set for a driver: the role to return to after acting as SALESMAN */
+  baseRole?: string;
 }

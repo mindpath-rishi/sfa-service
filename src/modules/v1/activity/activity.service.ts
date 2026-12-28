@@ -1,3 +1,4 @@
+import { retryOnWriteConflict } from 'src/core/database/mongo/transaction-retry.util';
 import { escapeRegex } from 'src/core/utils/regex.util';
 import {
   Injectable,
@@ -39,6 +40,12 @@ import {
 } from 'src/core/database/mongo/schema/van-change-request.schema';
 import { VanChangeRequestStatus } from 'src/shared/enums/van-change-request.enums';
 import { startOfBusinessDay } from 'src/core/config/timezone';
+import {
+  DRIVING_ACTIVITY,
+  isDriverRole,
+  RETAILING_ACTIVITY,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
 
 @Injectable()
 export class ActivityService extends MongoRepository<Activity> {
@@ -58,11 +65,97 @@ export class ActivityService extends MongoRepository<Activity> {
     );
   }
 
+  /**
+   * A van has one Retailing at a time. Returns the activity to record:
+   * - someone else is selling from the van: a driver joins as Driving, a
+   *   salesman (or a driver working as one) is refused;
+   * - only the van's driver is on default Retailing: the seller takes over and
+   *   the driver's activity becomes Driving.
+   */
+  private async claimVanForRetailing(
+    vanId: string,
+    now: Date,
+    session: ClientSession,
+  ): Promise<string> {
+    const ctx = RequestContextStore.getStore();
+    const db = this.model.db;
+
+    // Serialises two people starting at the same moment: both write the van,
+    // so one transaction retries and then sees the other's Retailing.
+    await db
+      .collection('vans')
+      .updateOne({ vanId }, { $set: { retailingClaimedAt: now } }, { session });
+
+    const active = await this.model
+      .find({
+        vanId,
+        userId: { $ne: ctx?.userId },
+        name: RETAILING_ACTIVITY,
+        status: ActivityStatus.ACTIVE,
+        // A day left open yesterday must not block the van today.
+        startTime: { $gte: startOfBusinessDay(now) },
+        isDeleted: { $ne: true },
+      })
+      .select('activityId workSessionId userId userName vanName')
+      .session(session)
+      .lean();
+    if (!active.length) return RETAILING_ACTIVITY;
+
+    const plainDriverSessions = new Set(
+      await db.collection('work_sessions').distinct(
+        'workSessionId',
+        {
+          workSessionId: { $in: active.map((item) => item.workSessionId) },
+          driverDay: true,
+          actingRole: { $ne: SALESMAN_ROLE },
+        },
+        { session },
+      ),
+    );
+    const seller = active.find(
+      (item) => !plainDriverSessions.has(item.workSessionId),
+    );
+    const callerIsDriver = isDriverRole(ctx?.role);
+    if (seller) {
+      if (callerIsDriver) return DRIVING_ACTIVITY;
+      throw new ConflictException(
+        `${seller.userName || seller.userId} is already retailing on van ${
+          seller.vanName || vanId
+        }. Only one person can retail on a van at a time.`,
+      );
+    }
+    if (callerIsDriver) return DRIVING_ACTIVITY;
+
+    for (const item of active) {
+      await this.updateOne(
+        { activityId: item.activityId },
+        { $set: { status: ActivityStatus.COMPLETED, endTime: now } },
+        { session },
+      );
+      await this.save(
+        {
+          activityId: IdGenerator.generate('ACTI', 8),
+          userId: item.userId,
+          userName: item.userName,
+          vanId,
+          vanName: item.vanName,
+          name: DRIVING_ACTIVITY,
+          description: '',
+          startTime: now,
+          workSessionId: item.workSessionId,
+          status: ActivityStatus.ACTIVE,
+        },
+        { session },
+      );
+    }
+    return RETAILING_ACTIVITY;
+  }
+
   async create(
     payload: CreateActivityDto & { vanId: string },
     options?: { session?: ClientSession },
   ) {
-    return this.withTransaction(async (session) => {
+    const run = async (session: ClientSession) => {
       const ctx = RequestContextStore.getStore();
 
       const now = new Date();
@@ -79,6 +172,20 @@ export class ActivityService extends MongoRepository<Activity> {
         workSessionId: payload.workSessionId,
         status: ActivityStatus.ACTIVE,
       };
+
+      /* ======================================================
+       * ONE RETAILING PER VAN
+       * ====================================================== */
+      if (
+        newActivityPayload.name === RETAILING_ACTIVITY &&
+        newActivityPayload.vanId
+      ) {
+        newActivityPayload.name = await this.claimVanForRetailing(
+          newActivityPayload.vanId,
+          now,
+          session,
+        );
+      }
 
       /* ======================================================
        * COMPLETE OLD ACTIVE ACTIVITIES
@@ -344,7 +451,12 @@ export class ActivityService extends MongoRepository<Activity> {
       );
 
       return doc;
-    }, options?.session);
+    };
+
+    // Inside a caller's transaction (day start) the caller retries.
+    return options?.session
+      ? this.withTransaction(run, options.session)
+      : retryOnWriteConflict(() => this.withTransaction(run));
   }
 
   async findAll(query: ActivityQueryDto) {

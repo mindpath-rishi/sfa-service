@@ -7,6 +7,12 @@ import {
   FIELD_PERMISSIONS,
   FIELD_ROLES,
 } from 'src/shared/constants/role-permissions.constants';
+import {
+  DRIVER_PERMISSIONS,
+  DRIVER_ROLE,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
+import { Status } from 'src/shared/enums/app.enums';
 import { Role } from '../database/mongo/schema/role.schema';
 
 /**
@@ -29,6 +35,50 @@ export class RolePermissionsSeeder {
   async seed(): Promise<void> {
     await this.grant(['ADMIN'], ALL_PERMISSIONS);
     await this.grant([...FIELD_ROLES], FIELD_PERMISSIONS);
+    await this.seedDriverRole();
+  }
+
+  /**
+   * The DRIVER role may already exist under a generated roleId, so it is found
+   * by name. It reports to the same role as SALESMAN; a parent set by hand is
+   * kept.
+   */
+  private async seedDriverRole() {
+    const salesman = await this.roleModel
+      .findOne({ name: SALESMAN_ROLE, isDeleted: { $ne: true } })
+      .select('parentRoleId hierarchyLevel hierarchyPath')
+      .lean();
+    const place = {
+      parentRoleId: salesman?.parentRoleId,
+      hierarchyLevel: salesman?.hierarchyLevel,
+      hierarchyPath: salesman?.hierarchyPath ?? [],
+    };
+
+    const existing = await this.roleModel
+      .findOne({ name: DRIVER_ROLE })
+      .select('parentRoleId')
+      .lean();
+    if (!existing) {
+      await this.roleModel.create({
+        roleId: DRIVER_ROLE,
+        name: DRIVER_ROLE,
+        displayName: 'Driver',
+        description: 'Van driver; can switch to Salesman in the app',
+        permissions: [...DRIVER_PERMISSIONS],
+        status: Status.ACTIVE,
+        ...place,
+      });
+      return;
+    }
+    await this.roleModel.updateOne(
+      { _id: existing._id },
+      {
+        $addToSet: { permissions: { $each: [...DRIVER_PERMISSIONS] } },
+        ...(!existing.parentRoleId && place.parentRoleId
+          ? { $set: place }
+          : {}),
+      },
+    );
   }
 
   private async grant(roleIds: string[], permissions: readonly string[]) {

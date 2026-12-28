@@ -1,3 +1,5 @@
+import { retryOnWriteConflict } from 'src/core/database/mongo/transaction-retry.util';
+import { IdGenerator } from 'src/shared/utils/id-generator.utils';
 /**
  * User Service
  * ------------
@@ -18,6 +20,15 @@
  * - Sessions are cached in Redis
  */
 
+import {
+  DRIVER_ROLE,
+  DRIVING_ACTIVITY,
+  isDriverRole,
+  RETAILING_ACTIVITY,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
+import { startOfBusinessDay } from 'src/core/config/timezone';
+import { Status } from 'src/shared/enums/app.enums';
 import { hasMobileAppAccess } from 'src/core/guards/back-office-only.guard';
 import {
   ConflictException,
@@ -272,10 +283,6 @@ export class UserService extends MongoRepository<User> {
     if (!profile) {
       throw new ForbiddenException(USER.PROFILE_NOT_FOUND);
     }
-    if (profile.employeeType === EmployeeType.SUPPORTING_STAFF) {
-      throw new ForbiddenException('Supporting staff do not have app access');
-    }
-
     const position = await this.positionModel
       .findOne({
         employeeId: profile.employeeId,
@@ -304,10 +311,14 @@ export class UserService extends MongoRepository<User> {
       : null;
 
     if (!position?.roleId) {
-      throw new ForbiddenException('Position role not found');
+      throw new ForbiddenException(
+        profile.employeeType === EmployeeType.SUPPORTING_STAFF
+          ? 'Your login has no Driver position yet. Ask your admin to map you to a van.'
+          : 'Position role not found',
+      );
     }
-    const roleId = position.roleId;
-    const role = await this.roleModel.findOne({
+    let roleId = position.roleId;
+    let role = await this.roleModel.findOne({
       roleId,
       isDeleted: false,
     });
@@ -315,11 +326,40 @@ export class UserService extends MongoRepository<User> {
     if (!role) {
       throw new ForbiddenException('Role not found');
     }
+    // Supporting staff get in as drivers only.
+    if (
+      profile.employeeType === EmployeeType.SUPPORTING_STAFF &&
+      !isDriverRole(role.name)
+    ) {
+      throw new ForbiddenException('Supporting staff do not have app access');
+    }
+    const baseRole = isDriverRole(role.name) ? DRIVER_ROLE : undefined;
     // Mobile app: salesmen and managers. System admin roles use the web MIS.
     if (!hasMobileAppAccess(deviceInfo.deviceType, role)) {
       throw new ForbiddenException(
         'Admin accounts do not have mobile app access. Please use the web portal.',
       );
+    }
+
+    // A driver signing in again mid-day carries on in the role they were in.
+    if (
+      baseRole &&
+      (await this.model.db.collection('work_sessions').findOne({
+        userId: user.profileId,
+        status: { $in: ['ACTIVE', 'PAUSED'] },
+        actingRole: SALESMAN_ROLE,
+        isDeleted: { $ne: true },
+      }))
+    ) {
+      const salesmanRole = await this.roleModel.findOne({
+        name: SALESMAN_ROLE,
+        status: Status.ACTIVE,
+        isDeleted: { $ne: true },
+      });
+      if (salesmanRole) {
+        role = salesmanRole;
+        roleId = salesmanRole.roleId;
+      }
     }
 
     /* ---------- ONE DEVICE WHILE THE DAY IS ACTIVE ---------- */
@@ -382,6 +422,7 @@ export class UserService extends MongoRepository<User> {
         profileId: user.profileId,
         role: role.name,
         roleId,
+        ...(baseRole ? { baseRole } : {}),
         offlineAccessAllowed: position.offlineAccessAllowed === true,
         deviceId,
         deviceType: deviceInfo.deviceType,
@@ -417,6 +458,7 @@ export class UserService extends MongoRepository<User> {
         sub: user.profileId,
         role: role.name,
         roleId,
+        ...(baseRole ? { baseRole } : {}),
         sid: sessionId,
         deviceId,
         dt: deviceInfo.deviceType,
@@ -461,6 +503,7 @@ export class UserService extends MongoRepository<User> {
         },
         role: role.name,
         roleId,
+        ...(baseRole ? { baseRole } : {}),
         positionId: position.positionId,
         vanId,
       },
@@ -513,6 +556,7 @@ export class UserService extends MongoRepository<User> {
 
     const accessToken = this.jwtService.sign(
       {
+        ...(session.baseRole ? await this.driverClaims(session) : {}),
         sub: session.profileId,
         role: session.role,
         roleId: session.roleId,
@@ -535,6 +579,258 @@ export class UserService extends MongoRepository<User> {
       message: USER.TOKEN_REFRESHED,
       statusCode: HttpStatus.OK,
     };
+  }
+
+  /** Name and current van of a driver, for tokens issued after login. */
+  private async driverClaims(session: { profileId: string; baseRole: string }) {
+    const [profile, vans] = await Promise.all([
+      this.employeeModel
+        .findOne({ employeeId: session.profileId })
+        .select('name')
+        .lean(),
+      this.vanService.findAll({
+        userId: session.profileId,
+        status: VanStatus.ACTIVE,
+        page: 1,
+        limit: 1,
+      }),
+    ]);
+    return {
+      baseRole: session.baseRole,
+      name: profile?.name,
+      vanId: vans.data[0]?.vanId,
+    };
+  }
+
+  /* ======================================================
+   * SWITCH ROLE (DRIVER <-> SALESMAN)
+   * ------------------------------------------------------
+   * Changes this login session only; the position stays DRIVER. The day in
+   * progress continues: it is not ended or restarted.
+   * ====================================================== */
+  async switchRole(userId: string, sessionId: string, target: string) {
+    const session = await this.redis.getJson<any>(`session:${sessionId}`);
+    if (!session || session.profileId !== userId) {
+      throw new UnauthorizedException(USER.SESSION_EXPIRED);
+    }
+    if (!isDriverRole(session.baseRole)) {
+      throw new ForbiddenException('Only a driver can switch role');
+    }
+    const role = await this.roleModel
+      .findOne({
+        name: target,
+        status: Status.ACTIVE,
+        isDeleted: { $ne: true },
+      })
+      .select('roleId name')
+      .lean();
+    if (!role) throw new NotFoundException(`Active role not found: ${target}`);
+
+    const claims = await this.driverClaims(session);
+    const db = this.model.db;
+    if (target === SALESMAN_ROLE && !claims.vanId) {
+      throw new BadRequestException(
+        'No van is mapped to you. Ask your manager to map you to a van.',
+      );
+    }
+
+    // One transaction with the van claimed first (as ActivityService does for
+    // Retailing), so a salesman starting at the same moment cannot also get it.
+    await retryOnWriteConflict(() =>
+      this.withTransaction(async (tx) => {
+        const now = new Date();
+        const day = await db.collection('work_sessions').findOne(
+          {
+            userId,
+            status: { $in: ['ACTIVE', 'PAUSED'] },
+            isDeleted: { $ne: true },
+          },
+          { sort: { createdAt: -1 }, session: tx },
+        );
+
+        if (target === SALESMAN_ROLE) {
+          await db
+            .collection('vans')
+            .updateOne(
+              { vanId: claims.vanId },
+              { $set: { retailingClaimedAt: now } },
+              { session: tx },
+            );
+          const seller = await db.collection('activities').findOne(
+            {
+              vanId: claims.vanId,
+              userId: { $ne: userId },
+              name: RETAILING_ACTIVITY,
+              status: 'ACTIVE',
+              startTime: { $gte: startOfBusinessDay(now) },
+              isDeleted: { $ne: true },
+            },
+            { session: tx },
+          );
+          if (seller) {
+            throw new ConflictException(
+              `${seller.userName ?? seller.userId} is retailing on van ${claims.vanId}. Only one person can retail on a van at a time.`,
+            );
+          }
+          // Driving becomes Retailing: the driver now holds the van.
+          if (day) {
+            await db.collection('activities').updateMany(
+              {
+                userId,
+                workSessionId: day.workSessionId,
+                name: DRIVING_ACTIVITY,
+                status: 'ACTIVE',
+              },
+              { $set: { status: 'COMPLETED', endTime: now, updatedAt: now } },
+              { session: tx },
+            );
+            const working = await db.collection('activities').findOne(
+              {
+                userId,
+                workSessionId: day.workSessionId,
+                status: 'ACTIVE',
+                isDeleted: { $ne: true },
+              },
+              { session: tx },
+            );
+            if (!working) {
+              await db.collection('activities').insertOne(
+                {
+                  activityId: IdGenerator.generate('ACTI', 8),
+                  userId,
+                  userName: claims.name,
+                  vanId: claims.vanId,
+                  vanName: day.vanName,
+                  name: RETAILING_ACTIVITY,
+                  description: '',
+                  startTime: now,
+                  workSessionId: day.workSessionId,
+                  status: 'ACTIVE',
+                  isDeleted: false,
+                  createdOffline: false,
+                  syncSource: 'ONLINE',
+                  createdAt: now,
+                  updatedAt: now,
+                },
+                { session: tx },
+              );
+            }
+          }
+        } else if (day) {
+          const openVisit = await db.collection('shop_visits').findOne(
+            {
+              workSessionId: day.workSessionId,
+              employeeId: userId,
+              status: 'ACTIVE',
+              isDeleted: { $ne: true },
+            },
+            { session: tx },
+          );
+          if (openVisit) {
+            throw new ConflictException(
+              'Close the open outlet visit before switching back to Driver.',
+            );
+          }
+        }
+
+        if (day) {
+          await db.collection('work_sessions').updateOne(
+            { _id: day._id },
+            {
+              $set: {
+                driverDay: true,
+                actingRole: target,
+                ...(target === SALESMAN_ROLE ? { actedAsSalesman: true } : {}),
+                updatedAt: now,
+              },
+            },
+            { session: tx },
+          );
+        }
+      }),
+    );
+
+    await this.redis.setJson(
+      `session:${sessionId}`,
+      { ...session, role: role.name, roleId: role.roleId },
+      60 * 60 * 24 * 7,
+    );
+    const accessToken = this.jwtService.sign(
+      {
+        ...claims,
+        sub: userId,
+        role: role.name,
+        roleId: role.roleId,
+        offlineAccessAllowed: session.offlineAccessAllowed === true,
+        sid: sessionId,
+        deviceId: session.deviceId,
+        dt: session.deviceType,
+      },
+      {
+        expiresIn: '1000m',
+        issuer: jwtConfig.issuer,
+        audience: jwtConfig.audience,
+      },
+    );
+    return {
+      statusCode: HttpStatus.OK,
+      message: `Now working as ${target === SALESMAN_ROLE ? 'Salesman' : 'Driver'}`,
+      data: {
+        accessToken,
+        role: role.name,
+        roleId: role.roleId,
+        baseRole: session.baseRole,
+        vanId: claims.vanId ?? null,
+      },
+    };
+  }
+
+  /** Give a driver (supporting staff) an app login, or change it. */
+  async enableLogin(
+    data: {
+      profileId: string;
+      mobile: string;
+      email?: string;
+      password: string;
+      loginId: string;
+    },
+    session: ClientSession,
+  ) {
+    const existing = await this.findOne(
+      { profileId: data.profileId },
+      { session, includeDeleted: true },
+    );
+    if (!existing) return this.createUser(data, session);
+    await this.updateOne(
+      { profileId: data.profileId },
+      {
+        password: await bcrypt.hash(data.password, 10),
+        loginId: data.loginId,
+        mobile: data.mobile,
+        ...(data.email ? { email: data.email.toLowerCase() } : {}),
+        status: UserStatus.ACTIVE,
+        isDeleted: false,
+      },
+      { session, includeDeleted: true } as any,
+    );
+  }
+
+  /** End every session of a user (login taken away). */
+  async signOutEverywhere(profileId: string) {
+    const devices = await this.userDeviceModel
+      .find({ userId: profileId, isActive: true })
+      .select({ sessionId: 1, _id: 0 })
+      .lean();
+    await Promise.all([
+      ...devices.flatMap((device) => [
+        this.redis.delete(`session:${device.sessionId}`),
+        this.redis.delete(`refresh:${device.sessionId}`),
+      ]),
+      this.userDeviceModel.updateMany(
+        { userId: profileId, isActive: true },
+        { $set: { isActive: false } },
+      ),
+    ]);
   }
 
   /* ======================================================

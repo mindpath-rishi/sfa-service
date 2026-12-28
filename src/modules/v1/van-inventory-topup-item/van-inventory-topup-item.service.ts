@@ -146,8 +146,6 @@ export class VanInventoryTopupItemService extends MongoRepository<VanInventoryTo
 
     const filter: FilterQuery<VanInventoryTopupItem> = {};
 
-    if (status) filter.status = status;
-
     if (searchText) {
       const regex = new RegExp(escapeRegex(searchText), 'i');
       filter.$or = [{ vanInventoryTopupId: regex }];

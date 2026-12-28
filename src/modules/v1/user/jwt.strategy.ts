@@ -53,6 +53,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       store.userId = payload.sub;
       store.role = payload.role;
       store.roleId = payload.roleId;
+      store.baseRole = payload.baseRole;
       store.name = payload.name;
       store.vanId = payload.vanId; // ✅ FIX: SET VAN ID
       store.deviceId = payload.deviceId;
@@ -66,6 +67,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       userId: payload.sub,
       role: payload.role,
       roleId: payload.roleId,
+      baseRole: payload.baseRole,
       sessionId: payload.sid,
       deviceId: payload.deviceId,
       name: payload.name,

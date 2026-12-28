@@ -1,3 +1,5 @@
+import { VanService } from '../van/van.service';
+import { EmployeeLoginDto } from './dto/employee-login.dto';
 import {
   assertNotOnActiveDay,
   changedFields,
@@ -130,6 +132,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     mongo: MongoService,
     private readonly userService: UserService,
     private readonly positionService: PositionService,
+    private readonly vanService: VanService,
     private readonly deviceStatusService: DeviceStatusService,
     @InjectModel(Sale.name)
     private readonly saleModal: Model<Sale>,
@@ -223,6 +226,93 @@ export class EmployeeService extends MongoRepository<Employee> {
       employeeId,
       DEFAULT_EMPLOYEE_PASSWORD,
     );
+  }
+
+  /** Supporting staff exist without a login: is theirs switched on? */
+  async hasActiveLogin(employeeId: string) {
+    return Boolean(
+      await this.userModel.exists({
+        profileId: employeeId,
+        status: UserStatus.ACTIVE,
+        isDeleted: { $ne: true },
+      }),
+    );
+  }
+
+  /**
+   * App login of a driver (supporting staff). Enabling also gives them a
+   * Driver position when they are already the driver of a van.
+   */
+  async setDriverLogin(employeeId: string, dto: EmployeeLoginDto) {
+    const employee = await this.findOne({ employeeId }, { lean: true });
+    if (!employee) throw new NotFoundException(EMPLOYEE.NOT_FOUND);
+    if (employee.employeeType !== EmployeeType.SUPPORTING_STAFF) {
+      throw new BadRequestException(
+        'Staff always have a login; this is for supporting staff (drivers)',
+      );
+    }
+
+    if (!dto.enabled) {
+      await assertNotOnActiveDay(
+        this.model.db,
+        { employeeIds: [employeeId] },
+        `remove the login of ${employeeId}`,
+      );
+      await this.withTransaction((session) =>
+        this.userService.disableUserIfExists(employeeId, session),
+      );
+      await this.userService.signOutEverywhere(employeeId);
+      return {
+        statusCode: HttpStatus.OK,
+        message: 'Driver login removed',
+        data: { employeeId, enabled: false },
+      };
+    }
+
+    const loginId = await this.withTransaction(async (session) => {
+      // Given back: they keep the login ID they had.
+      const previous = await this.userModel
+        .findOne({ profileId: employeeId })
+        .select('loginId')
+        .session(session)
+        .lean();
+      const resolved = await this.resolveLoginId(
+        {
+          loginId: dto.loginId || previous?.loginId,
+          name: String(employee.name),
+        },
+        employeeId,
+        session,
+      );
+      await this.userService.enableLogin(
+        {
+          profileId: employeeId,
+          mobile: String(employee.mobile),
+          email: employee.email,
+          password: dto.password!,
+          loginId: resolved,
+        },
+        session,
+      );
+      const van = await this.vanModel
+        .findOne({ driverEmployeeId: employeeId, isDeleted: { $ne: true } })
+        .select('vanId')
+        .session(session)
+        .lean();
+      if (van) {
+        await this.vanService.syncDriverPosition(
+          van.vanId,
+          employeeId,
+          session,
+        );
+      }
+      return resolved;
+    });
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Driver login enabled',
+      data: { employeeId, enabled: true, loginId },
+    };
   }
 
   private async attachAssignedVanIds<T extends { employeeId?: string }>(
@@ -393,7 +483,7 @@ export class EmployeeService extends MongoRepository<Employee> {
    * from the employee name (ravi_kumar, ravi_kumar1, ...).
    */
   private async resolveLoginId(
-    payload: CreateEmployeeDto,
+    payload: Pick<CreateEmployeeDto, 'name' | 'loginId'>,
     profileId: string,
     session: ClientSession,
   ) {
@@ -468,7 +558,9 @@ export class EmployeeService extends MongoRepository<Employee> {
     const requestedEmployeeId = payload.employeeId?.trim();
     const initialStatus = payload.status ?? UserStatus.ACTIVE;
     const employeeType = payload.employeeType ?? EmployeeType.STAFF;
-    const hasAppAccess = employeeType === EmployeeType.STAFF;
+    // A driver (supporting staff) gets a login only when a password is given.
+    const hasAppAccess =
+      employeeType === EmployeeType.STAFF || Boolean(payload.password);
 
     if (hasAppAccess && !payload.password) {
       throw new BadRequestException('Password is required for staff employees');
@@ -479,7 +571,7 @@ export class EmployeeService extends MongoRepository<Employee> {
     const positionId = payload.positionId?.trim() || undefined;
     if (positionId && !hasAppAccess) {
       throw new BadRequestException(
-        'Supporting staff cannot be assigned to a position',
+        'Give the driver an app login before assigning a position',
       );
     }
 
@@ -1298,11 +1390,6 @@ export class EmployeeService extends MongoRepository<Employee> {
       requestedPositionId !== undefined
         ? requestedPositionId.trim() || undefined
         : undefined;
-    if (nextPositionId && employeeType !== EmployeeType.STAFF) {
-      throw new BadRequestException(
-        'Supporting staff cannot be assigned to a position',
-      );
-    }
     const employee = await this.withTransaction(async (session) => {
       const updated = await this.updateOne(
         { employeeId },

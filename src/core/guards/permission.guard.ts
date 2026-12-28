@@ -14,10 +14,21 @@ import { isSuperAdmin } from './super-admin.guard';
 import { EmployeeService } from 'src/modules/v1/employee/employee.service';
 import { RoleService } from 'src/modules/v1/role/role.service';
 import { Status } from 'src/shared/enums/app.enums';
+import { EmployeeType } from 'src/shared/enums/employee.enums';
 import { UserStatus } from 'src/modules/v1/user/user.enum';
+import {
+  isDriverRole,
+  roleKey,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
 import { PositionService } from 'src/modules/v1/position/position.service';
 
-type AuthUser = { userId?: string; role?: unknown; roleId?: unknown };
+type AuthUser = {
+  userId?: string;
+  role?: unknown;
+  roleId?: unknown;
+  baseRole?: unknown;
+};
 type Access = { allowAll: boolean; permissions: Set<string> };
 
 /** Resolved access is cached briefly so each request is not 3 DB reads. */
@@ -67,14 +78,21 @@ export class PermissionsGuard implements CanActivate {
   private getAccess(user: AuthUser): Promise<Access> {
     const userId = user.userId as string;
     const now = Date.now();
-    const hit = this.cache.get(userId);
+    // A driver's access changes with the role they switched to.
+    const cacheKey = `${userId}:${this.isActingSalesman(user)}`;
+    const hit = this.cache.get(cacheKey);
     if (hit && hit.expires > now) return hit.access;
 
     const access = this.loadAccess(user);
-    this.cache.set(userId, { expires: now + CACHE_TTL_MS, access });
+    this.cache.set(cacheKey, { expires: now + CACHE_TTL_MS, access });
     // Never cache a failed lookup.
-    access.catch(() => this.cache.delete(userId));
+    access.catch(() => this.cache.delete(cacheKey));
     return access;
+  }
+
+  /** A driver who switched to SALESMAN (set only by the switch-role API). */
+  private isActingSalesman(user: AuthUser) {
+    return isDriverRole(user.baseRole) && roleKey(user.role) === SALESMAN_ROLE;
   }
 
   private async loadAccess(user: AuthUser): Promise<Access> {
@@ -89,6 +107,14 @@ export class PermissionsGuard implements CanActivate {
       throw new ForbiddenException('Employee account is inactive');
     }
 
+    // Removing a driver's login must also end tokens already issued.
+    if (
+      employee?.employeeType === EmployeeType.SUPPORTING_STAFF &&
+      !(await this.employeeService.hasActiveLogin(userId))
+    ) {
+      throw new ForbiddenException('Your app login has been removed');
+    }
+
     // Current role comes from the position; the token's role is the fallback.
     const position = await this.positionService.findOne(
       { employeeId: userId, isDeleted: false },
@@ -99,10 +125,17 @@ export class PermissionsGuard implements CanActivate {
       (typeof user.roleId === 'string' ? user.roleId : undefined);
     if (!roleId) throw new ForbiddenException('Position role not found');
 
-    const role = await this.roleService.findOne(
+    let role = await this.roleService.findOne(
       { roleId, isDeleted: false },
       { lean: true },
     );
+    // Only while their position is still DRIVER.
+    if (role && isDriverRole(role.name) && this.isActingSalesman(user)) {
+      role = await this.roleService.findOne(
+        { roleId: String(user.roleId), name: SALESMAN_ROLE, isDeleted: false },
+        { lean: true },
+      );
+    }
     if (!role) throw new ForbiddenException('Role not found');
     if (role.status !== Status.ACTIVE) {
       throw new ForbiddenException('Role is inactive');

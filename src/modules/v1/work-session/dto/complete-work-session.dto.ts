@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsOptional, ValidateNested } from 'class-validator';
+import { IsOptional, IsString, ValidateNested } from 'class-validator';
 import { LocationPointDto } from 'src/shared/dto/location-point.dto';
 
 export class CompleteWorkSessionDto {
@@ -13,4 +13,14 @@ export class CompleteWorkSessionDto {
   @ValidateNested()
   @Type(() => LocationPointDto)
   dayEndLocation?: LocationPointDto;
+
+  @ApiPropertyOptional({ description: 'Selfie taken at day end' })
+  @IsOptional()
+  @IsString()
+  dayEndImageMediaId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  dayEndImageUrl?: string;
 }

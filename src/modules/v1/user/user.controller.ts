@@ -45,6 +45,7 @@ import { SuperAdminGuard } from 'src/core/guards/super-admin.guard';
 import {
   ChangePasswordDto,
   LoginDto,
+  SwitchRoleDto,
   UpdateOwnProfileDto,
   UpdatePushTokenDto,
 } from './dto/login.dto';
@@ -290,6 +291,15 @@ export class UserController {
     }
 
     return this.userService.logout(req, res, deviceId);
+  }
+
+  @Post('switch-role')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Driver: work as SALESMAN, or back as DRIVER' })
+  @ApiBody({ type: SwitchRoleDto })
+  switchRole(@Req() req: Request, @Body() dto: SwitchRoleDto) {
+    const user = (req as any).user;
+    return this.userService.switchRole(user.userId, user.sessionId, dto.role);
   }
 
   @Patch('device/push-token')

@@ -214,7 +214,12 @@ export class CreateEmployeeDto {
       'Required only for staff. Use Sfa@2026 or a strong password with uppercase, lowercase, number, and special character',
     example: 'Sfa@2026',
   })
-  @ValidateIf((value) => value.employeeType !== EmployeeType.SUPPORTING_STAFF)
+  // Optional for supporting staff: giving one enables the driver's app login.
+  @ValidateIf(
+    (value) =>
+      value.employeeType !== EmployeeType.SUPPORTING_STAFF ||
+      Boolean(value.password),
+  )
   @IsString({ message: 'Password must be a string' })
   @IsNotEmpty({ message: 'Password is required' })
   @MinLength(8, { message: 'Password must be at least 8 characters long' })

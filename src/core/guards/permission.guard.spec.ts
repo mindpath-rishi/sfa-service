@@ -31,6 +31,12 @@ const ROLES: Record<string, object> = {
     status: 'ACTIVE',
     permissions: ['SALES_CREATE', 'SALES_VIEW'],
   },
+  DRIVER: {
+    roleId: 'DRIVER',
+    name: 'DRIVER',
+    status: 'ACTIVE',
+    permissions: ['WORK_SESSION_CREATE'],
+  },
   OFF: { roleId: 'OFF', name: 'OFF', status: 'INACTIVE', permissions: [] },
 };
 
@@ -39,6 +45,7 @@ const setup = (
   opts: {
     employee?: object | null;
     positionRole?: string | null;
+    login?: boolean;
   } = {},
 ) => {
   const reflector = {
@@ -47,6 +54,7 @@ const setup = (
   } as unknown as Reflector;
   const employeeService = {
     findOne: jest.fn().mockResolvedValue(opts.employee ?? null),
+    hasActiveLogin: jest.fn().mockResolvedValue(opts.login ?? true),
   };
   const positionService = {
     findOne: jest
@@ -177,5 +185,62 @@ describe('PermissionsGuard', () => {
       'Role not found',
     );
     expect(bad.roleService.findOne).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives a driver Salesman access only after switching role', async () => {
+    const { guard } = setup(
+      { perms: ['SALES_CREATE'] },
+      { positionRole: 'DRIVER' },
+    );
+    const driver = {
+      userId: 'D1',
+      role: 'DRIVER',
+      roleId: 'DRIVER',
+      baseRole: 'DRIVER',
+    };
+    const acting = { ...driver, role: 'SALESMAN', roleId: 'SALESMAN' };
+    await expect(guard.canActivate(ctx(driver))).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(guard.canActivate(ctx(acting))).resolves.toBe(true);
+    // Switching back takes effect at once, not after the access cache expires.
+    await expect(guard.canActivate(ctx(driver))).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+
+  it('never lifts a driver above Salesman, nor another role', async () => {
+    const { guard } = setup(
+      { perms: ['SALES_CREATE'] },
+      { positionRole: 'DRIVER' },
+    );
+    await expect(
+      guard.canActivate(
+        ctx({
+          userId: 'D2',
+          role: 'ADMIN',
+          roleId: 'ADMIN',
+          baseRole: 'DRIVER',
+        }),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      guard.canActivate(
+        ctx({ userId: 'D3', role: 'SALESMAN', roleId: 'SALESMAN' }),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('ends tokens of a driver whose login was removed', async () => {
+    const driver = { userId: 'D4', role: 'DRIVER', baseRole: 'DRIVER' };
+    const employee = { status: 'ACTIVE', employeeType: 'SUPPORTING_STAFF' };
+    const opts = { employee, positionRole: 'DRIVER' };
+    const meta = { perms: ['WORK_SESSION_CREATE'] };
+    await expect(
+      setup(meta, { ...opts, login: false }).guard.canActivate(ctx(driver)),
+    ).rejects.toThrow('Your app login has been removed');
+    await expect(
+      setup(meta, opts).guard.canActivate(ctx(driver)),
+    ).resolves.toBe(true);
   });
 });

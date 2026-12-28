@@ -1,4 +1,8 @@
 import {
+  DRIVER_ROLE,
+  SALESMAN_ROLE,
+} from 'src/shared/constants/driver.constants';
+import {
   assertNotOnActiveDay,
   changedFields,
   assertRoutesNotSelectedOnVan,
@@ -206,6 +210,135 @@ export class VanService extends MongoRepository<Van> {
           positionId: await generatePositionId(this.positionModel, session),
         },
       ],
+      { session },
+    );
+  }
+
+  /**
+   * Keep the drivers' positions in line with the van's driver, and give a
+   * driver who has an app login a position when they have none: it reports to
+   * the same team leader as the van's salesman. Drivers without a login are
+   * left alone.
+   */
+  async syncDriverPosition(
+    vanId: string,
+    driverEmployeeId: string | undefined,
+    session: ClientSession,
+  ) {
+    const driverRole = await this.roleModel
+      .findOne({
+        name: DRIVER_ROLE,
+        status: 'ACTIVE',
+        isDeleted: { $ne: true },
+      })
+      .select('roleId')
+      .session(session)
+      .lean();
+    if (!driverRole) return;
+    const roleId = String(driverRole.roleId);
+
+    await this.positionModel.updateMany(
+      {
+        roleId,
+        vanIds: vanId,
+        employeeId: { $ne: driverEmployeeId ?? null },
+      },
+      { $pull: { vanIds: vanId } },
+      { session },
+    );
+    if (!driverEmployeeId) return;
+
+    const van = await this.model
+      .findOne({ vanId })
+      .select('name provinceId categoryIds')
+      .session(session)
+      .lean();
+    const parentCategoryId = [...new Set(van?.categoryIds ?? [])];
+    const current = await this.positionModel
+      .findOne({ employeeId: driverEmployeeId, isDeleted: { $ne: true } })
+      .select('positionId roleId')
+      .session(session)
+      .lean();
+    if (current) {
+      if (current.roleId === roleId) {
+        await this.positionModel.updateOne(
+          { positionId: current.positionId },
+          { $set: { vanIds: [vanId], parentCategoryId } },
+          { session },
+        );
+      }
+      return;
+    }
+
+    const hasLogin = await this.model.db.collection('users').findOne(
+      {
+        profileId: driverEmployeeId,
+        status: 'ACTIVE',
+        isDeleted: { $ne: true },
+      },
+      { session, projection: { _id: 1 } },
+    );
+    if (!hasLogin || !van) return;
+
+    const salesman = await this.positionModel
+      .findOne({
+        roleId: await this.getSalesmanRoleId(session),
+        vanIds: vanId,
+        status: 'ACTIVE',
+        isDeleted: { $ne: true },
+      })
+      .select('reportTo hierarchyPath hierarchyDepth')
+      .session(session)
+      .lean();
+    const province = await this.validateProvince(van.provinceId, session);
+    const base = TextNormalizer.normalize(
+      `${van.name} Driver`,
+      NormalizeType.TITLE,
+    );
+    const name = (await this.positionModel
+      .exists({ name: base })
+      .session(session))
+      ? `${base} ${driverEmployeeId}`
+      : base;
+    await this.positionModel.create(
+      [
+        {
+          positionId: await generatePositionId(this.positionModel, session),
+          name,
+          roleId,
+          countryId: province?.countryId,
+          provinceId: van.provinceId,
+          employeeId: driverEmployeeId,
+          vanIds: [vanId],
+          parentCategoryId,
+          ...(salesman?.reportTo ? { reportTo: salesman.reportTo } : {}),
+          hierarchyPath: salesman?.hierarchyPath ?? [],
+          hierarchyDepth: salesman?.hierarchyDepth ?? 1,
+          offlineAccessAllowed: false,
+          status: 'ACTIVE',
+          isDeleted: false,
+        },
+      ],
+      { session },
+    );
+
+    const managers = await this.positionModel
+      .find({ positionId: { $in: salesman?.hierarchyPath ?? [] } })
+      .select('positionId employeeId')
+      .session(session)
+      .lean();
+    const managerOf = new Map(
+      managers.map((item: any) => [item.positionId, item.employeeId]),
+    );
+    await this.employeeModel.updateOne(
+      { employeeId: driverEmployeeId },
+      {
+        $set: {
+          hierarchyPath: (salesman?.hierarchyPath ?? [])
+            .map((id: string) => managerOf.get(id))
+            .filter(Boolean),
+        },
+      },
       { session },
     );
   }
@@ -465,7 +598,7 @@ export class VanService extends MongoRepository<Van> {
   ) {
     const rolesQuery = this.roleModel
       .find({
-        name: 'SALESMAN',
+        name: { $in: [SALESMAN_ROLE, DRIVER_ROLE] },
         status: 'ACTIVE',
         isDeleted: { $ne: true },
       })
@@ -825,6 +958,11 @@ export class VanService extends MongoRepository<Van> {
           { session },
         );
         await this.createVanPosition(normalizedPayload, province, session);
+        await this.syncDriverPosition(
+          existing.vanId,
+          driverEmployeeId,
+          session,
+        );
 
         return {
           statusCode: HttpStatus.OK,
@@ -838,6 +976,7 @@ export class VanService extends MongoRepository<Van> {
         session,
       });
       await this.createVanPosition(normalizedPayload, province, session);
+      await this.syncDriverPosition(payload.vanId, driverEmployeeId, session);
 
       return {
         statusCode: HttpStatus.CREATED,
@@ -1397,6 +1536,13 @@ export class VanService extends MongoRepository<Van> {
           session,
         },
       );
+      if (dto.driverEmployeeId !== undefined) {
+        await this.syncDriverPosition(
+          vanId,
+          driverEmployeeId || undefined,
+          session,
+        );
+      }
       if (dto.categoryIds !== undefined) {
         await this.syncSalesmanPositionCategories(
           vanId,

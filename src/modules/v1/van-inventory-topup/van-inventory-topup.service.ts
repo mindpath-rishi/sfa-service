@@ -356,15 +356,6 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
           );
         }
 
-        const {
-          processedItems,
-          totalRequestedQty,
-          totalRequestedWeight,
-          totalRequestedValue,
-          totalRequestedCases,
-          totalRequestedPieces,
-        } = await this.buildTopupItems(dto.items);
-
         const currentItems =
           await this.vanInventoryTopupItemService.findAllByVanInventoryTopupId(
             vanInventoryTopupId,
@@ -373,6 +364,27 @@ export class VanInventoryTopupService extends MongoRepository<VanInventoryTopup>
         const currentByProductId = new Map(
           currentItems.map((item: any) => [item.productId, item]),
         );
+
+        const {
+          processedItems,
+          totalRequestedQty,
+          totalRequestedWeight,
+          totalRequestedValue,
+          totalRequestedCases,
+          totalRequestedPieces,
+        } = await this.buildTopupItems(
+          // Only quantities are edited: keep the prices the request was raised
+          // with (the product master holds none, prices are per price list).
+          dto.items.map((item) => {
+            const current: any = currentByProductId.get(item.productId);
+            return {
+              ...item,
+              casePrice: current?.casePrice,
+              piecePrice: current?.piecePrice,
+            };
+          }),
+        );
+
         const nextProductIds = new Set(
           processedItems.map((item) => item.productId),
         );

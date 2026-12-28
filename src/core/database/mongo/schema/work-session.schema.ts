@@ -103,6 +103,24 @@ export class WorkSession {
   })
   status!: WorkSessionStatus;
 
+  @Prop({ ref: 'Media', type: String })
+  dayEndImageMediaId?: string;
+
+  @Prop({ type: String })
+  dayEndImageUrl?: string;
+
+  /** Day of a driver (absent on a salesman's day). */
+  @Prop({ type: Boolean })
+  driverDay?: boolean;
+
+  /** Role the driver is working in right now: DRIVER or SALESMAN. */
+  @Prop({ type: String })
+  actingRole?: string;
+
+  /** The driver sold from the van today, so the day end settles its stock. */
+  @Prop({ type: Boolean })
+  actedAsSalesman?: boolean;
+
   /** Device that started the day; other devices cannot sign in while ACTIVE. */
   @Prop({ type: String })
   deviceId?: string;
